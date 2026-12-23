@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import React from "react";
+import { webcrypto } from "node:crypto";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,12 +10,13 @@ import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { codingUi } from "./index";
 import { fixtureSessionHub, fixtureSessionStore } from "./testing";
 import { rememberWorkspace } from "./last-workspace";
+import { AGENT_COMMAND_MESSAGE, AGENT_COMMAND_RESULT_ENTRY } from "../wire/commands.js";
 
 if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 }
-afterEach(() => { cleanup(); localStorage.clear(); });
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 it.each([{ presetId: undefined, valid: true }, { presetId: "research", valid: true }, { presetId: "missing", valid: false }])(
   "restores the selected workspace without creating a session ($presetId)",
@@ -101,6 +103,57 @@ it("selects local workspace in the draft without spawning until the first messag
   }));
   expect(send).toHaveBeenCalledWith({ kind: "user_msg", content: [{ type: "text", text: "First prompt" }] }, expect.stringMatching(/^new-chat-send:/));
   expect(hub.getActive()?.actorId).toBe("new");
+});
+
+it.each([true, false])("requires exact model command acknowledgement before the first prompt (accepted=%s)", async accepted => {
+  vi.stubGlobal("crypto", webcrypto);
+  const route = { providerId: "openai-compatible", accountId: "demo", modelId: "fixture" };
+  localStorage.setItem("duya.coding.recent-model.v1", JSON.stringify({ ...route, effort: "default" }));
+  rememberWorkspace("/fixture/project");
+  const store = fixtureSessionStore("new", "duya.coding/v1");
+  let snapshot = store.getSnapshot();
+  const listeners = new Set<() => void>();
+  const journal = {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  };
+  const send = vi.fn(async (_payload: unknown, _key?: string) => ({ seq: 7, actor_woken: true }));
+  const hub = fixtureSessionHub(actorId => ({ actorId, protocol: "duya.coding/v1", store: journal, send }));
+  const createSession = vi.fn(async () => ({ actor_id: "new" }));
+  const available = { profiles: [], accounts: [{ providerId: route.providerId, accountId: route.accountId, label: "Fixture" }], catalog: [route] };
+  const activateModel = vi.fn(async ({ id }: { id: string }) => ({ ...available, profiles: [{ ...route, id }] }));
+  const host = {
+    canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(), bridge: {},
+    sessions: {
+      withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub,
+      workspaceBinding: () => ({ workspace: { roots: [{ path: "/fixture/project", mode: "read_write" }] } }),
+    },
+    config: { models: async () => available, activateModel },
+  } as unknown as HostContext;
+  const View = codingUi.View;
+  render(<View host={host} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Model", exact: true })).toHaveTextContent("fixture"));
+  fireEvent.change(screen.getByRole("textbox", { name: "Message input" }), { target: { value: "First prompt" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  const profileId = activateModel.mock.calls[0]![0].id;
+  expect(send).toHaveBeenNthCalledWith(1, { kind: AGENT_COMMAND_MESSAGE, command: "select-model", argument: profileId });
+  expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ metadata: { modelProfile: profileId } }));
+  const ack = (seq: number) => {
+    snapshot = { ...snapshot, entries: [{ actor_id: "new", entry_id: "ack", parent_id: null, entry_seq: 1,
+      kind: AGENT_COMMAND_RESULT_ENTRY, created_at_ms: 0, data: { command: "select-model", channelSeq: seq, ok: accepted, text: "fixture rejected model" } }] };
+    for (const listener of listeners) listener();
+  };
+  ack(6);
+  expect(send).toHaveBeenCalledTimes(1);
+  ack(7);
+  if (accepted) {
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send).toHaveBeenNthCalledWith(2, { kind: "user_msg", content: [{ type: "text", text: "First prompt" }] }, expect.stringMatching(/^new-chat-send:/));
+  } else {
+    expect(await screen.findByText("fixture rejected model")).toBeInTheDocument();
+    expect(send).toHaveBeenCalledTimes(1);
+  }
 });
 
 it("binds all preset roots and variables only when sending the first prompt", async () => {

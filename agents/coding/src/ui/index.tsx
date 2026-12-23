@@ -16,7 +16,7 @@ import type { HostContext, AgentUiPlugin, HostLocalEnvironmentInput, HostLocalEn
 import { createBuiltinUiExtensions, type UiFileEntry } from "./views";
 import { activateUi, ModelCatalogProvider, UiExtensionProvider, UiShellHost } from "./workbench/runtime";
 import type { SessionHubPort } from "@duya/plugin/session";
-import { encodeCodingInput, type CodingPlanInput } from "../presentation/index.js";
+import { encodeCodingInput, selectSessionModelProfile, type CodingPlanInput } from "../presentation/index.js";
 import { NewChatContext } from "./new-chat-context";
 import { readLastWorkspace, rememberWorkspace } from "./last-workspace";
 import { codingPresentation, type SessionProjection } from "../presentation/projection.js";
@@ -110,7 +110,7 @@ function CodingView({ host }: { host: HostContext }) {
     setNewChatOpen(true);
     seed.acknowledge();
   }, [host.newConversationDraft, host.canCreateLocalSessions]);
-  const launch = useRef<{ signature: string; id: string } | undefined>(undefined);
+  const launch = useRef<{ signature: string; id: string; modelConfirmedActorId?: string } | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
   const creating = useRef(false);
   const [pendingCreate, setPendingCreate] = useState(false);
@@ -329,7 +329,8 @@ function CodingView({ host }: { host: HostContext }) {
       if (launch.current?.signature !== signature) {
         launch.current = { signature, id: crypto.randomUUID() };
       }
-      const requestId = launch.current.id;
+      const attempt = launch.current;
+      const requestId = attempt.id;
       const created = await client.createSession({
         harnessSpec: { type: "template", name: manifest.agent.harnessName || manifest.agent.name },
         protocol: CODING_PROTOCOL_ID,
@@ -349,6 +350,13 @@ function CodingView({ host }: { host: HostContext }) {
         : Promise.resolve([]);
       const [handle, attachments] = await Promise.all([openHandlePromise, attachmentsPromise]);
       if (toolsPromise) await toolsPromise;
+      // Spawn metadata drives the UI summary, not the Harness control state.
+      // Confirm the real binding before sending the first prompt; do not resend
+      // the model command when retrying an already admitted prompt.
+      if (model?.profileId && attempt.modelConfirmedActorId !== created.actor_id) {
+        await selectSessionModelProfile(handle, model.profileId);
+        attempt.modelConfirmedActorId = created.actor_id;
+      }
       await handle.send(encodeCodingInput(prompt, { attachments, mentions, plan }), `new-chat-send:${requestId}`);
       if (prompt.trim()) void pluginService?.("coding-title-generate", { id: created.actor_id })
         .then(refreshTitles).catch(() => {});
