@@ -16,6 +16,9 @@ const officialV3 = new URL(OFFICIAL_MARKETPLACE_URL);
 const officialV4 = new URL("marketplace-v4.json", officialV3);
 const officialV2 = new URL("marketplace-v2.json", OFFICIAL_MARKETPLACE_URL);
 const officialV1 = new URL("marketplace-v1.json", OFFICIAL_MARKETPLACE_URL);
+// The one official catalog chain, shared by the in-app service and Web:
+// v4 is current; v3, v2, then v1 are only 404 fallbacks, in order.
+const officialCatalogChain = [officialV4, officialV3, officialV2, officialV1];
 const manifestFile = "duya-plugin.json";
 const receiptFile = ".duya-marketplace.json";
 function fail(message: string): never { throw new Error(message); }
@@ -27,6 +30,71 @@ class MarketplaceDownloadError extends Error {
     super(`Marketplace download failed (HTTP ${status}) or exceeds its size limit`);
   }
 }
+async function downloadBounded(fetcher: typeof fetch, url: URL, max: number, exact?: number) {
+  const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(20_000) });
+  const length = response.headers.get("content-length");
+  if (!response.ok || !response.body || (length && Number(length) > max)) {
+    await response.body?.cancel();
+    throw new MarketplaceDownloadError(response.status);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let count = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      count += chunk.value.byteLength;
+      if (count > max) fail("Marketplace download exceeds its size limit");
+      chunks.push(chunk.value);
+    }
+  } finally { await reader.cancel(); }
+  if (exact !== undefined && count !== exact) fail("Marketplace download size does not match the index");
+  return Buffer.concat(chunks, count);
+}
+
+// Browse-only legacy source, shared by the service and Web. No legacy
+// policy can authorize installation; entries are migration-required.
+async function legacyCatalog(download: (url: URL, max: number) => Promise<Buffer>, base: URL): Promise<MarketplaceCatalog> {
+  const legacy = json(await download(new URL("marketplace.json", base), MAX_MARKETPLACE_INDEX)) as
+    { name?: unknown; plugins?: unknown };
+  if (legacy?.name !== "duya-official" || !Array.isArray(legacy.plugins) || legacy.plugins.length > 100) {
+    return fail("Invalid official legacy catalog");
+  }
+  const rows: unknown[] = [];
+  for (let offset = 0; offset < legacy.plugins.length; offset += 8) {
+    rows.push(...await Promise.all(legacy.plugins.slice(offset, offset + 8).map(async raw => {
+      const item = raw as { name?: unknown; category?: unknown } | null;
+      if (typeof item?.name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(item.name)) fail("Invalid legacy catalog entry");
+      const id = `duya-official.${item.name}`;
+      const meta = json(await download(new URL(`plugins/${item.name}/.duya-plugin/plugin.json`, base), MAX_MARKETPLACE_INDEX)) as
+        { version?: unknown; description?: unknown; interface?: { displayName?: unknown } };
+      return { id, version: meta.version, name: meta.interface?.displayName ?? item.name, description: meta.description ?? item.name,
+        category: item.category, publisher: "duya-official", availability: "migration-required", kind: "legacy",
+        reason: "The published catalog still uses the legacy package format. Install after the current format is published." };
+    })));
+  }
+  return MarketplaceCatalogSchema.parse({ schemaVersion: 1, id: "duya-official", name: "Duya Official", plugins: rows });
+}
+
+/**
+ * Load the official catalog for browsing (Web list, previews): the shared
+ * v4 -> v3 -> v2 -> v1 chain, falling back only on 404. Any other failure
+ * (403, invalid payload, network) throws so the caller can retry; it never
+ * silently serves an older catalog. If every version 404s, the legacy
+ * browse-only catalog is returned, exactly as the in-app service does.
+ */
+export async function loadOfficialMarketplaceCatalog(fetcher: typeof fetch = fetch): Promise<MarketplaceCatalog> {
+  for (const url of officialCatalogChain) {
+    try {
+      return MarketplaceCatalogSchema.parse(json(await downloadBounded(fetcher, url, MAX_MARKETPLACE_INDEX)));
+    } catch (error) {
+      if (!(error instanceof MarketplaceDownloadError) || error.status !== 404) throw error;
+    }
+  }
+  return legacyCatalog((url, max) => downloadBounded(fetcher, url, max), new URL("./", officialV4));
+}
+
 type Installable = Extract<MarketplaceCatalog["plugins"][number], { availability: "installable" }>;
 
 function validateManifest(artifact: MarketplaceArtifact, listing: Installable, trustDeclaration: boolean) {
@@ -121,42 +189,21 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
         return buffer.subarray(0, count);
       } finally { await handle.close(); }
     }
-    const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(20_000) });
-    const length = response.headers.get("content-length");
-    if (!response.ok || !response.body || (length && Number(length) > max)) {
-      await response.body?.cancel();
-      throw new MarketplaceDownloadError(response.status);
-    }
-    const reader = response.body!.getReader();
-    const chunks: Uint8Array[] = [];
-    let count = 0;
-    try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        count += chunk.value.byteLength;
-        if (count > max) fail("Marketplace download exceeds its size limit");
-        chunks.push(chunk.value);
-      }
-    } finally { await reader.cancel(); }
-    if (exact !== undefined && count !== exact) fail("Marketplace download size does not match the index");
-    return Buffer.concat(chunks, count);
+    return downloadBounded(fetcher, url, max, exact);
   }
   const load = async () => {
     try { return MarketplaceCatalogSchema.parse(json(await download(catalog, MAX_MARKETPLACE_INDEX))); }
     catch (error) {
-      if ((!trustDeclaration && configuredUrl !== OFFICIAL_MARKETPLACE_URL) || catalogFile ||
+      // Only the official v4/v3 entry points walk the shared chain, and
+      // only on 404; every other failure surfaces for retry.
+      const start = officialCatalogChain.findIndex(url => url.href === catalog.href);
+      if (start < 0 || start > 1 || catalogFile ||
           !(error instanceof MarketplaceDownloadError) || error.status !== 404) throw error;
-      if (trustDeclaration) {
-        try { return MarketplaceCatalogSchema.parse(json(await download(officialV3, MAX_MARKETPLACE_INDEX))); }
+      for (const url of officialCatalogChain.slice(start + 1)) {
+        try { return MarketplaceCatalogSchema.parse(json(await download(url, MAX_MARKETPLACE_INDEX))); }
         catch (older) { if (!(older instanceof MarketplaceDownloadError) || older.status !== 404) throw older; }
       }
-      try {
-        return MarketplaceCatalogSchema.parse(json(await download(officialV2, MAX_MARKETPLACE_INDEX)));
-      } catch (older) {
-        if (!(older instanceof MarketplaceDownloadError) || older.status !== 404) throw older;
-        return MarketplaceCatalogSchema.parse(json(await download(officialV1, MAX_MARKETPLACE_INDEX)));
-      }
+      throw error;
     }
   };
   async function loadForBrowsing(): Promise<MarketplaceCatalog> {
@@ -165,27 +212,7 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
       if ((!trustDeclaration && configuredUrl !== OFFICIAL_MARKETPLACE_URL) || catalogFile ||
           !(error instanceof MarketplaceDownloadError) || error.status !== 404) throw error;
     }
-    // Before the official signed-off format is published, expose the known
-    // legacy source as browse-only. No legacy policy can authorize installation.
-    const legacy = json(await download(new URL("marketplace.json", base), MAX_MARKETPLACE_INDEX)) as
-      { name?: unknown; plugins?: unknown };
-    if (legacy?.name !== "duya-official" || !Array.isArray(legacy.plugins) || legacy.plugins.length > 100) {
-      return fail("Invalid official legacy catalog");
-    }
-    const rows: unknown[] = [];
-    for (let offset = 0; offset < legacy.plugins.length; offset += 8) {
-      rows.push(...await Promise.all(legacy.plugins.slice(offset, offset + 8).map(async raw => {
-        const item = raw as { name?: unknown; category?: unknown } | null;
-        if (typeof item?.name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(item.name)) fail("Invalid legacy catalog entry");
-        const id = `duya-official.${item.name}`;
-        const meta = json(await download(new URL(`plugins/${item.name}/.duya-plugin/plugin.json`, base), MAX_MARKETPLACE_INDEX)) as
-          { version?: unknown; description?: unknown; interface?: { displayName?: unknown } };
-        return { id, version: meta.version, name: meta.interface?.displayName ?? item.name, description: meta.description ?? item.name,
-          category: item.category, publisher: "duya-official", availability: "migration-required", kind: "legacy",
-          reason: "The published catalog still uses the legacy package format. Install after the current format is published." };
-      })));
-    }
-    return MarketplaceCatalogSchema.parse({ schemaVersion: 1, id: "duya-official", name: "Duya Official", plugins: rows });
+    return legacyCatalog(download, base);
   }
   const targetFor = (id: string) => join(plugins, `market-${id}`);
   const installed = async (id: string) => {
