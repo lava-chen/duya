@@ -33,6 +33,9 @@ extraResources:
   - from: dist-electron/bundled-plugins
     to: bundled-plugins
     filter: [index.json, coding/**/*]
+  - from: dist-electron/bin
+    to: bin
+    filter: [duya-kerneld, duya-kerneld.exe, kernel-candidate.json]
 afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign.js
 
@@ -69,7 +72,7 @@ win:
   icon: assets/windows/icon.ico
   target:
     - target: nsis
-      arch: [x64]
+      arch: [x64, arm64]
 
 nsis:
   oneClick: false
@@ -78,7 +81,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   deleteAppDataOnUninstall: false
-  artifactName: "${productName}.Setup.${version}.${ext}"
+  artifactName: "${productName}.Setup.${version}.${arch}.${ext}"
   installerIcon: assets/windows/icon.ico
 
 linux:

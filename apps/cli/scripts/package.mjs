@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { readWorkspaces, repoRoot } from "../../../scripts/workspaces.mjs";
+import { candidatePins, checkedCandidateSource, NATIVE_KERNEL_RECEIPT, verifyCandidateKernel } from "../../../scripts/native-kernel-candidate.mjs";
+import { requireNativeKernelTarget } from "../../../scripts/native-kernel-target.mjs";
 
 const { values: { output, kernel, "without-harnesses": withoutHarnesses } } = parseArgs({ options: {
   output: { type: "string" },
@@ -20,6 +22,14 @@ const daemon = kernel
   ? path.resolve(process.env.INIT_CWD ?? process.cwd(), kernel)
   : path.join(repoRoot, "kernel/target/release/duya-kerneld");
 await access(daemon, constants.X_OK);
+const target = { platform: process.platform, arch: process.arch, ...candidatePins() };
+requireNativeKernelTarget(daemon, target.platform, target.arch);
+const candidateMode = target.commit !== undefined || target.tree !== undefined;
+if (candidateMode) {
+  checkedCandidateSource(repoRoot, target);
+  const staged = await verifyCandidateKernel(path.dirname(daemon), target);
+  if (path.resolve(staged.binary) !== daemon) throw new Error("CLI candidate Kernel path does not match its receipt");
+}
 await mkdir(path.dirname(destination), { recursive: true });
 const staging = await mkdtemp(path.join(path.dirname(destination), ".duya-cli-"));
 const workspaces = readWorkspaces();
@@ -49,6 +59,10 @@ try {
     throw new Error(`Invalid Kernel binary: ${kernelProbe.error ?? kernelProbe.stderr ?? daemon}`);
   }
   await copyFile(daemon, path.join(runtime, "duya-kerneld"));
+  if (candidateMode) {
+    await copyFile(path.join(path.dirname(daemon), NATIVE_KERNEL_RECEIPT), path.join(runtime, NATIVE_KERNEL_RECEIPT));
+    await verifyCandidateKernel(runtime, target);
+  }
   for (const file of ["package.json", "package-lock.json", "LICENSE"]) {
     await copyFile(path.join(repoRoot, file), path.join(app, file));
   }
@@ -108,6 +122,7 @@ import("./apps/cli/dist/index.js").catch(error => {
   if (probe.status !== 0 || probe.stdout?.trim() !== `Duya ${cli.manifest.version}`) {
     throw new Error(`Packaged CLI failed its version check: ${probe.error ?? probe.stderr}`);
   }
+  if (candidateMode) checkedCandidateSource(repoRoot, target);
   await rename(staging, destination);
   console.log(`Packaged Duya CLI ${cli.manifest.version} to ${destination}`);
 } finally {

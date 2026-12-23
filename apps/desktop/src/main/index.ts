@@ -10,9 +10,10 @@ import { openWindow } from "./window";
 // Secure custom schemes must be registered before Electron becomes ready.
 require("../../live/workbench.cjs").registerLive();
 
+const kernelBinaryName = process.platform === "win32" ? "duya-kerneld.exe" : "duya-kerneld";
 const binary = process.env.DUYA_KERNEL_BIN?.trim() || (app.isPackaged
-  ? join(process.resourcesPath, "bin", "duya-kerneld")
-  : join(__dirname, "../../../kernel/target/debug/duya-kerneld"));
+  ? join(process.resourcesPath, "bin", kernelBinaryName)
+  : join(__dirname, "../../../kernel/target/debug", kernelBinaryName));
 const kernel = createKernelHost(binary);
 const remoteMcp = desktopRemoteMcp(kernel);
 const services = desktopPluginServices(kernel);
