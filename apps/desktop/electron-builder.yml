@@ -40,6 +40,10 @@ afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign.js
 
 mac:
+  extraResources:
+    - from: dist-electron/posix-provider
+      to: bin
+      filter: [provider-worker.cjs]
   icon: assets/macos/icon.icns
   category: public.app-category.developer-tools
   artifactName: "${productName}-${version}-${arch}.${ext}"
@@ -85,6 +89,10 @@ nsis:
   installerIcon: assets/windows/icon.ico
 
 linux:
+  extraResources:
+    - from: dist-electron/posix-provider
+      to: bin
+      filter: [provider-worker.cjs]
   maintainer: DUYA Team <opensource@duya.dev>
   icon: assets/linux/icons/512x512.png
   category: Development
