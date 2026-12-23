@@ -116,6 +116,13 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (typeof id !== "string" || !/^[\w.-]{1,80}$/u.test(id) || id === "default") throw new Error("Invalid session model profile");
     const dataDir = kernel.localPluginDataDir();
     const socketPath = kernel.localSocketPath();
+    // Only a verified Desktop-owned POSIX Kernel may start this worker. Dev
+    // and other local/remote owners keep their existing model service path.
+    const endpoint = app.isPackaged && (process.platform === "darwin" || process.platform === "linux")
+      ? await kernel.getEndpoint() : undefined;
+    const worker = endpoint?.mode === "embedded" && endpoint.localConnectorHost === true
+      ? { program: process.execPath, entrypoint: join(process.resourcesPath, "bin", "provider-worker.cjs") }
+      : undefined;
     const modelsStamp = fileStamp(join(dataDir, "models.json"));
     const providerStamp = fileStamp(join(dataDir, "model-provider.json"));
     const providerSocketStamp = fileStamp(join(dataDir, "model-provider.sock"));
@@ -137,7 +144,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     }
     const client = await connectClient(socketPath);
     try {
-      await mountPersistedModelProfile(client, dataDir, id);
+      await mountPersistedModelProfile(client, dataDir, id, undefined, worker);
       mountedProfiles.set(id, {
         socketPath,
         socketIno: socketStamp.ino,

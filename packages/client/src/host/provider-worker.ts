@@ -11,6 +11,7 @@ interface WorkerConfig {
   prefix: string;
   profiles: RegisteredModelProfile[];
   workerMtimeMs?: number;
+  preserveExistingSocket?: boolean;
 }
 
 async function main(): Promise<void> {
@@ -25,6 +26,7 @@ async function main(): Promise<void> {
     promptCacheDiagnostics: diagnosticsPath ? createPromptCacheDiagnostics(diagnosticsPath + ".jsonl",
       () => fs.existsSync(diagnosticsPath + ".enabled")) : undefined,
     socketPath: cfg.socketPath,
+    preserveExistingSocket: cfg.preserveExistingSocket,
     prefix: cfg.prefix,
     profiles: cfg.profiles,
     runtime,

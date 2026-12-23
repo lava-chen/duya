@@ -95,14 +95,76 @@ async function buildDescriptors(
   }));
 }
 
+/** Privileged application input only, never a renderer or account preference. */
+export interface PackagedModelWorkerLaunch {
+  readonly program: string;
+  readonly entrypoint: string;
+}
+
+const startingPackagedWorkers = new Map<string, Promise<void>>();
+
+async function ensurePackagedModelWorker(
+  dataDir: string, socketPath: string, worker: PackagedModelWorkerLaunch,
+): Promise<void> {
+  if (!path.isAbsolute(worker.program) || !path.isAbsolute(worker.entrypoint) ||
+      !fs.lstatSync(worker.entrypoint, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("Packaged model Provider worker is not a regular file at the expected absolute path.");
+  }
+  // A local CLI can already own the shared model service. Do not replace its
+  // socket or signal a PID from metadata here.
+  if (await providerSocketResponds(socketPath)) return;
+  const existing = startingPackagedWorkers.get(socketPath);
+  if (existing) return existing;
+  const starting = (async () => {
+    // Running the exact packaged executable as Node avoids shell/path lookup and
+    // dependence on an installed Node. Do not propagate Node injection switches
+    // or Desktop connector secrets to the model worker.
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith("ELECTRON_") || key.startsWith("NODE_") ||
+          key === "DUYA_KERNEL_WS_TOKEN" || key === "DUYA_GITHUB_MCP_CLIENT_ID" ||
+          key === "DUYA_GITHUB_MCP_CLIENT_SECRET") delete env[key];
+    }
+    const child = spawn(worker.program, [worker.entrypoint], {
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...env,
+        ELECTRON_RUN_AS_NODE: "1",
+        DUYA_PROVIDER_CONFIG_JSON: JSON.stringify({
+          dataDir, socketPath, prefix: "/models/", profiles: [], preserveExistingSocket: true,
+          workerMtimeMs: getWorkerMtimeMs(worker.entrypoint),
+        }),
+      },
+    });
+    let earlyFailure: Error | undefined;
+    child.once("error", error => { earlyFailure = new Error("Could not start the packaged model Provider.", { cause: error }); });
+    child.once("exit", () => { earlyFailure ??= new Error("The packaged model Provider exited before readiness."); });
+    child.unref();
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      if (earlyFailure) throw earlyFailure;
+      if (await providerSocketResponds(socketPath)) return;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    throw new Error("Timed out waiting for the packaged model Provider.");
+  })();
+  startingPackagedWorkers.set(socketPath, starting);
+  try { await starting; }
+  finally { startingPackagedWorkers.delete(socketPath); }
+}
+
 export async function mountPersistedModelProfile(
   client: KernelClient, dataDir: string, id: string, runtime = createHostModelRuntime(dataDir),
+  worker?: PackagedModelWorkerLaunch,
 ): Promise<void> {
   const profile = resolvePersistedModelProfile(dataDir, id);
   if (!profile || id === "default") throw new Error(`Unknown session model profile: ${id}`);
   const [descriptor] = await buildDescriptors("/models/", [profile], runtime);
   if (!descriptor) throw new Error("Cannot describe the selected model");
   const socketPath = path.join(dataDir, "model-provider.sock");
+  if (worker) await ensurePackagedModelWorker(dataDir, socketPath, worker);
   if (!await providerSocketResponds(socketPath)) throw new Error("The local model service is not running. Reconnect to the local Kernel and retry.");
   await client.resources.registerProvider({
     prefix: "/models/",

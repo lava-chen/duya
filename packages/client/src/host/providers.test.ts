@@ -14,6 +14,7 @@ import {
 import {
   createHostModelRuntime,
   ensureModelProviders,
+  mountPersistedModelProfile,
 } from "./providers.js";
 import type { KernelClient } from "@duya-ai/client-sdk";
 
@@ -292,6 +293,47 @@ describe("Host account-backed model profiles & provider runtime wiring", () => {
     cleanups.push(() => recovered.stop());
     expect(recovered.socketPath).not.toBeNull();
     expect(events).toEqual(["unregister:/models/", "register:/models/"]);
+  });
+
+  it.skipIf(process.platform === "win32")("starts the exact packaged worker before registering the selected persisted route", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-worker-"));
+    tempDirs.push(dir);
+    saveRegisteredProfiles(dir, [{ id: "selected", protocol: "openai", providerId: "openai", upstreamModel: "gpt-4o" }]);
+    const entrypoint = path.join(dir, "provider-worker.cjs");
+    const pidPath = path.join(dir, "fixture.pid");
+    fs.writeFileSync(entrypoint, `
+      const { writeFileSync } = require("node:fs");
+      const { createServer } = require("node:net");
+      const { dataDir, socketPath, preserveExistingSocket } = JSON.parse(process.env.DUYA_PROVIDER_CONFIG_JSON);
+      if (!preserveExistingSocket || process.env.ELECTRON_RUN_AS_NODE !== "1") process.exit(3);
+      writeFileSync(require("node:path").join(dataDir, "fixture.pid"), String(process.pid));
+      const server = createServer(socket => socket.end());
+      server.listen(socketPath);
+      process.on("SIGTERM", () => server.close(() => process.exit(0)));
+    `);
+    cleanups.push(async () => {
+      if (fs.existsSync(pidPath)) process.kill(Number(fs.readFileSync(pidPath, "utf8")), "SIGTERM");
+    });
+    const registered: unknown[] = [];
+    const client = { resources: { async registerProvider(value: unknown) { registered.push(value); } } } as unknown as KernelClient;
+    const worker = { program: process.execPath, entrypoint };
+    const alias = path.join(dir, "alias.cjs");
+    fs.symlinkSync(entrypoint, alias);
+    await expect(mountPersistedModelProfile(client, dir, "selected", undefined, { ...worker, entrypoint: alias }))
+      .rejects.toThrow("not a regular file");
+    await expect(mountPersistedModelProfile(client, dir, "selected", undefined, { ...worker, program: path.join(dir, "absent") }))
+      .rejects.toThrow("Could not start");
+    expect(registered).toEqual([]);
+    await Promise.all([
+      mountPersistedModelProfile(client, dir, "selected", undefined, worker),
+      mountPersistedModelProfile(client, dir, "selected", undefined, worker),
+    ]);
+    expect(registered).toHaveLength(2);
+    expect(registered[0]).toMatchObject({
+      prefix: "/models/",
+      endpoint: { type: "unix_socket", path: path.join(dir, "model-provider.sock") },
+      descriptors: [{ resource: "/models/selected" }],
+    });
   });
 
   it("advertises the provider prompt-cache TTL on mounted DeepSeek descriptors", async () => {

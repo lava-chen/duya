@@ -25,6 +25,8 @@ export interface StartModelProviderOptions {
   fetchImpl?: typeof fetch;
   resolveAttachment?: ModelAttachmentResolver;
   promptCacheDiagnostics?: PromptCacheDiagnostics;
+  /** Do not unlink another local provider when opening this socket. */
+  preserveExistingSocket?: boolean;
 }
 
 export interface ModelProviderServerHandle {
@@ -95,10 +97,12 @@ export async function startModelProviderServer(
     profileMap.set(p.id, p);
   }
 
-  try {
-    fs.unlinkSync(options.socketPath);
-  } catch {
-    // Ignore when socket does not yet exist
+  if (!options.preserveExistingSocket) {
+    try {
+      fs.unlinkSync(options.socketPath);
+    } catch {
+      // Ignore when socket does not yet exist
+    }
   }
 
   const server = net.createServer((sock) => {
@@ -302,10 +306,12 @@ export async function startModelProviderServer(
     },
     async close(): Promise<void> {
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      try {
-        fs.unlinkSync(options.socketPath);
-      } catch {
-        // Ignore missing socket on close
+      if (!options.preserveExistingSocket) {
+        try {
+          fs.unlinkSync(options.socketPath);
+        } catch {
+          // Ignore missing socket on close
+        }
       }
     },
   };
