@@ -89,6 +89,7 @@ nsis:
   installerIcon: assets/windows/icon.ico
 
 linux:
+  executableName: duya
   extraResources:
     - from: dist-electron/posix-provider
       to: bin
