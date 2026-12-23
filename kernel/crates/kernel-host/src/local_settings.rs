@@ -2,6 +2,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use duya_protocol::{KernelError, KernelErrorCode};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs,
@@ -135,6 +136,7 @@ fn read(path: &Path, fallback: Value) -> Result<Value, KernelError> {
     serde_json::from_str(&body).map_err(|_| invalid("Configuration is invalid and was not changed"))
 }
 
+#[cfg(unix)]
 fn write(path: &Path, value: &Value) -> Result<(), KernelError> {
     let tmp = path.with_extension(format!("{}.tmp", ulid::Ulid::new()));
     let res = (|| -> std::io::Result<()> {
@@ -151,6 +153,16 @@ fn write(path: &Path, value: &Value) -> Result<(), KernelError> {
         let _ = fs::remove_file(tmp);
     }
     res.map_err(|_| invalid("Configuration could not be saved"))
+}
+
+#[cfg(not(unix))]
+fn write(_path: &Path, _value: &Value) -> Result<(), KernelError> {
+    Err(invalid("Private configuration requires a verified state root"))
+}
+
+#[cfg(not(unix))]
+fn plugin_icon(_root: &Path, _name: &str) -> Option<String> {
+    None
 }
 
 fn field<'a>(payload: &'a Value, key: &str) -> Result<&'a str, KernelError> {
@@ -229,6 +241,7 @@ fn plugin_ui_file(root: &Path, name: &str, remaining: &mut u64) -> Result<String
     Ok(content)
 }
 
+#[cfg(unix)]
 fn plugin_icon(root: &Path, name: &str) -> Option<String> {
     use std::io::Read;
     if !Path::new(name).extension()?.to_str()?.eq_ignore_ascii_case("png")
@@ -268,6 +281,7 @@ impl LocalSettings {
             writes: Mutex::new(()),
         }
     }
+    #[cfg(unix)]
     pub(crate) fn write_endpoint(
         &self,
         socket: &Path,
@@ -288,6 +302,15 @@ impl LocalSettings {
             }),
         )?;
         Ok(file)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn write_endpoint(
+        &self,
+        _socket: &Path,
+        _addr: std::net::SocketAddr,
+    ) -> Result<PathBuf, KernelError> {
+        Err(invalid("Legacy Unix endpoint publication is unsupported on this platform"))
     }
 
     pub(crate) fn accepts(&self, offered: Option<&str>) -> bool {
@@ -312,6 +335,9 @@ impl LocalSettings {
     }
 
     pub(crate) fn dispatch(&self, op: &str, payload: Value) -> Result<Value, KernelError> {
+        if !cfg!(unix) {
+            return Err(invalid("Private local settings require a verified state root"));
+        }
         let _guard = self
             .writes
             .lock()
@@ -854,7 +880,7 @@ impl LocalSettings {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod plugin_icon_tests {
     #[test]
     fn plugin_settings_use_revision_checks_and_preserve_other_namespaces() {

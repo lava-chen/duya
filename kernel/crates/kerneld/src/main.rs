@@ -2,22 +2,34 @@
 //!
 //! Boot settings come from CLI flags; the protected local transport can edit user preferences.
 
+#[cfg(unix)]
 mod environment_worker;
+#[cfg(unix)]
 mod execution_config;
 
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
+#[cfg(unix)]
 use tokio_util::sync::CancellationToken;
+#[cfg(unix)]
 use tracing::info;
+#[cfg(unix)]
 use tracing_subscriber::EnvFilter;
 
+#[cfg(unix)]
 use kernel_drivers::{DriverDispatcher, SandboxMode};
+#[cfg(unix)]
 use kernel_host::{KernelHost, KernelHostConfig, run_uds_server_with_ready, run_ws_server, run_ws_server_authenticated};
+#[cfg(unix)]
 use duya_protocol::WireFrame;
+#[cfg(unix)]
 use kernel_storage_sqlite::{DurabilityMode, SqliteStorage, SqliteStorageConfig};
 
 #[derive(Parser)]
@@ -84,6 +96,7 @@ enum Command {
     },
 }
 
+#[cfg(unix)]
 fn lock_data_dir(root: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     std::fs::create_dir_all(root)?;
@@ -110,12 +123,14 @@ async fn main() {
                 std::process::exit(126);
             }
         },
+        #[cfg(unix)]
         Command::EnvironmentWorker => {
             if let Err(error) = environment_worker::serve().await {
                 eprintln!("Environment worker I/O failed: {error}");
                 std::process::exit(1);
             }
         }
+        #[cfg(unix)]
         Command::Serve {
             data_dir,
             socket,
@@ -243,6 +258,13 @@ async fn main() {
                 let _ = t.await;
             }
         }
+        #[cfg(not(unix))]
+        Command::Serve { .. } | Command::Health { .. } | Command::EnvironmentWorker => {
+            // Do not create state, bind a fallback listener, or launch a process.
+            eprintln!("Product Kernel requires a protected platform transport and state root");
+            std::process::exit(1);
+        }
+        #[cfg(unix)]
         Command::Health { socket } => {
             let stream = UnixStream::connect(&socket)
                 .await

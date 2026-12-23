@@ -3,7 +3,9 @@
 use super::*;
 
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Mutex as SyncMutex;
@@ -20,7 +22,9 @@ const MAX_LOG_BYTES: usize = 64 * 1024;
 const MAX_LOG_CHUNKS: usize = 256;
 const CHUNKS_PER_PAGE: usize = 16;
 const MAX_FINISHED_LOGS: usize = 32;
+#[cfg(unix)]
 const LOG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+#[cfg(unix)]
 const MAX_LOG_FILE_BYTES: u64 = 512 * 1024;
 
 type JobLog = Arc<SyncMutex<LogState>>;
@@ -164,6 +168,7 @@ struct StoredLog {
 }
 
 impl StoredLog {
+    #[cfg(unix)]
     fn read(dir: &Path, job_id: &str) -> Option<LogState> {
         let file = std::fs::File::open(dir.join(format!("{job_id}.json"))).ok()?;
         if expired_log(&file.metadata().ok()?) { return None; }
@@ -183,6 +188,13 @@ impl StoredLog {
         })
     }
 
+    #[cfg(not(unix))]
+    fn read(_dir: &Path, _job_id: &str) -> Option<LogState> {
+        // Never reopen an untrusted on-disk log store.
+        None
+    }
+
+    #[cfg(unix)]
     fn persist(&self, dir: &Path, job_id: &str) -> std::io::Result<()> {
         match std::fs::DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => {}
@@ -213,10 +225,28 @@ impl StoredLog {
     }
 }
 
+#[cfg(not(unix))]
+impl StoredLog {
+    fn persist(&self, _dir: &Path, _job_id: &str) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "private process log persistence requires a verified state root",
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn prune_log_directory(_dir: &Path) -> std::io::Result<()> {
+    // Unsupported log storage must not be modified.
+    Ok(())
+}
+
+#[cfg(unix)]
 fn expired_log(metadata: &std::fs::Metadata) -> bool {
     metadata.modified().ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age >= LOG_TTL)
 }
 
+#[cfg(unix)]
 fn prune_log_directory(dir: &Path) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -861,6 +891,7 @@ mod tests {
         assert_eq!(second[0].seq, cursor + 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn completed_log_reopens_by_cursor() {
         let temp_dir = std::env::temp_dir().join(format!("duya-log-test-{}", Ulid::new()));
@@ -881,6 +912,7 @@ mod tests {
         std::fs::remove_dir_all(temp_dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn expired_retained_output_and_orphan_temp_are_deleted() {
         let dir = std::env::temp_dir().join(format!("duya-log-expired-{}", Ulid::new()));
