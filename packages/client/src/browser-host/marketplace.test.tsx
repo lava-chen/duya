@@ -101,11 +101,12 @@ it("blocks installation remotely and preserves errors for a retry", async () => 
   fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Notes Panel" }));
   const detail = screen.getByRole("region", { name: "Notes Panel" });
-  const button = within(detail).getByRole("button", { name: "Install" });
-  expect(button).toBeDisabled();
+  expect(within(detail).queryByRole("button", { name: "Install" })).not.toBeInTheDocument();
+  expect(within(detail).getByText("Browse only")).toBeVisible();
   expect(within(detail).getByText("Install from a connected Duya Desktop or the local CLI.")).toBeVisible();
   expect(install).not.toHaveBeenCalled();
   rerender(<PluginHub {...props} marketplace={marketplace} marketplaceCanInstall />);
+  const button = within(detail).getByRole("button", { name: "Install" });
   fireEvent.click(button);
   expect(await within(detail).findByRole("alert")).toHaveTextContent("Release hash mismatch");
   expect(props.refresh).not.toHaveBeenCalled();
@@ -120,6 +121,27 @@ it("shows a catalog error and retries without remounting the Plugin Hub", async 
   expect(await screen.findByRole("alert")).toHaveTextContent("Catalog unavailable");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("button", { name: "Details for Notes Panel" })).toBeInTheDocument();
+});
+
+it("labels browse-only listings and retries an unverified skill preview without stale content", async () => {
+  const listing = { ...skills, installedVersion: undefined };
+  const listSkills = vi.fn()
+    .mockRejectedValueOnce(new Error("503"))
+    .mockResolvedValue({ total: 1, items: [{ key: "guide", name: "Guide", description: "How to" }] });
+  const readSkill = vi.fn().mockResolvedValue("# Guide\n\nVerified body B");
+  mockNativeDialog();
+  render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([listing]), install: vi.fn(), listSkills, readSkill }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  expect(await screen.findByText("Browse only")).toBeVisible();
+  expect(screen.queryByText("Available")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Details for Reference skills" }));
+  const detail = screen.getByRole("region", { name: "Reference skills" });
+  expect(await within(detail).findByRole("alert")).toHaveTextContent("Preview could not be verified.");
+  expect(within(detail).queryByRole("button", { name: "Install" })).not.toBeInTheDocument();
+  fireEvent.click(within(detail).getByRole("button", { name: "Retry preview" }));
+  fireEvent.click(await within(detail).findByRole("button", { name: "Preview Guide" }));
+  expect(await screen.findByText("Verified body B")).toBeVisible();
+  expect(listSkills).toHaveBeenCalledTimes(2);
 });
 
 it("does not start a second install while the selected release is downloading", async () => {

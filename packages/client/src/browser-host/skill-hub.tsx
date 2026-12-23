@@ -58,9 +58,9 @@ export function SkillRow({ skill, t, openDetails, changeEnabled, busy, run }: {
   </div>;
 }
 
-export function SkillDetails({ skill, t, close, run, changeEnabled, busy, error, onUninstall }: {
+export function SkillDetails({ skill, t, close, run, changeEnabled, busy, error, onUninstall, preview = false }: {
   skill: SkillPresentation; t: Translate; close: () => void; run: Run; changeEnabled: (next: boolean) => void;
-  busy: boolean; error?: string; onUninstall: Action;
+  busy: boolean; error?: string; onUninstall: Action; preview?: boolean;
 }) {
   const { name, description, controls } = skill;
   const [body, setBody] = useState<string>();
@@ -74,7 +74,7 @@ export function SkillDetails({ skill, t, close, run, changeEnabled, busy, error,
   useEffect(() => {
     let current = true;
     if (canRead) void Promise.resolve().then(() => read.current?.()).then(value => { if (current) setBody(value); },
-      () => { if (current) setReadFailed(true); });
+      () => { if (current) { setBody(undefined); setReadFailed(true); } });
     return () => { current = false; };
   }, [canRead, revision]);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -93,8 +93,8 @@ export function SkillDetails({ skill, t, close, run, changeEnabled, busy, error,
     {summary && <p className="duya-skill-description">{summary}</p>}
     {canRead && <section className="duya-skill-instructions" aria-label={t("Skill instructions", "技能说明")} tabIndex={0}>
       {readFailed ? <>
-        <p role="alert">{t("Unable to read this skill.", "无法读取此技能。")}</p>
-        <Button onClick={() => { setReadFailed(false); setBody(undefined); setRevision(value => value + 1); }}>{t("Retry", "重试")}</Button>
+        <p role="alert">{preview ? t("Preview could not be verified.", "暂无法验证预览。") : t("Unable to read this skill.", "无法读取此技能。")}</p>
+        <Button onClick={() => { setReadFailed(false); setBody(undefined); setRevision(value => value + 1); }}>{preview ? t("Retry preview", "重试预览") : t("Retry", "重试")}</Button>
       </> : body === undefined ? <p role="status">{t("Loading skill instructions…", "正在读取技能说明…")}</p>
         : parsed?.body.trim() ? <MarkdownView inert source={parsed.body} /> : <p>{t("This skill has no instructions.", "此技能没有说明。")}</p>}
     </section>}
