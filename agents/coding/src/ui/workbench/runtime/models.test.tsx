@@ -68,6 +68,22 @@ describe("Coding model picker", () => {
     expect(readRecentSelection()?.effort).toBe("default");
   });
 
+  it("opening the picker refreshes past an empty catalog cache", async () => {
+    const models = vi.fn(async (force = false) => force ? state : { ...state, catalog: [] });
+    const host = { config: { models, saveModel: vi.fn(), activateModel: vi.fn() } } as unknown as HostContext;
+    render(
+      <ModelCatalogProvider host={host}>
+        <UiShellHost activated={activateUi({})} projection={createInitialProjection("actor", null)}
+          newChat={{ selectors: null, pending: false, submit: vi.fn(async () => true) }} onSend={vi.fn()} />
+      </ModelCatalogProvider>,
+    );
+    await waitFor(() => expect(models).toHaveBeenCalledWith(false));
+    fireEvent.click(screen.getByRole("button", { name: "Model", exact: true }));
+    const menu = within(await screen.findByRole("menu", { name: "Model", exact: true }));
+    expect(await menu.findByRole("menuitemcheckbox", { name: "Quick", exact: true })).toBeTruthy();
+    expect(models).toHaveBeenLastCalledWith(true);
+  });
+
   it("keeps the picker visible and explains the empty state", async () => {
     await renderPicker({ profiles: [], accounts: [] }).menu;
     expect(await screen.findByText(/Check Models & providers in Settings/)).toBeTruthy();

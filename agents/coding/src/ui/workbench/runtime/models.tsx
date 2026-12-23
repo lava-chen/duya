@@ -90,7 +90,7 @@ export function ModelCatalogProvider({ host, children }: { host: HostContext; ch
     if (!config) return;
     let live = true;
     setLoading(true);
-    void config.models().then(
+    void config.models(revision > 0).then(
       result => { if (live) { current.current = result; setModels(result); setError(""); setLoading(false); } },
       cause => { if (live) { setError(cause instanceof Error ? cause.message : String(cause)); setLoading(false); } },
     );
