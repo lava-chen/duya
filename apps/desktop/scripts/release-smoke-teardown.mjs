@@ -34,6 +34,7 @@ export async function finishReleaseSmoke({
         await phase("Electron graceful process shutdown", async () => {
           const closed = new Promise((resolve, reject) => {
             onClose = (code, signal) => {
+              log(`TEARDOWN: owned process close event${details()}`);
               if (code !== 0 || signal !== null || !child.stdout?.readableEnded || !child.stderr?.readableEnded) {
                 reject(new Error(`Electron process or pipes did not close cleanly:${details()}`));
               } else {
@@ -42,7 +43,9 @@ export async function finishReleaseSmoke({
             };
             child.once("close", onClose);
           });
-          await Promise.all([closed, Promise.resolve().then(requestQuit)]);
+          await Promise.all([closed, Promise.resolve().then(requestQuit).then(() => {
+            log("TEARDOWN: quit request callback completed");
+          })]);
         }, details);
       } finally {
         if (onClose) child.off("close", onClose);
