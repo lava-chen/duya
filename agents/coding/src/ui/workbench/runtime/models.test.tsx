@@ -1,12 +1,13 @@
 /** @vitest-environment jsdom */
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostCatalogModel, HostContext, HostModelInput, HostModels } from "@duya/ui";
 import { createInitialProjection } from "../../../presentation/projection";
 import { activateUi, UiShellHost } from "./activation";
 import { buildModelOptions, ModelCatalogProvider, readRecentSelection } from "./models";
+import { CODING_MODEL_PROFILE_ENTRY } from "../../../wire/commands";
 
 afterEach(() => {
   cleanup();
@@ -87,6 +88,38 @@ describe("Coding model picker", () => {
   it("keeps the picker visible and explains the empty state", async () => {
     await renderPicker({ profiles: [], accounts: [] }).menu;
     expect(await screen.findByText(/Check Models & providers in Settings/)).toBeTruthy();
+  });
+
+  it.each([true, false])("restores only the existing session profile before sending (available=%s)", async available => {
+    const id = "catalog-existing";
+    const profile = { id, providerId: account.providerId, accountId: account.accountId, modelId: model.modelId };
+    const models = { ...state, profiles: available ? [profile] : [] };
+    let finish: (() => void) | undefined;
+    const activateModel = vi.fn(() => new Promise<HostModels>(resolve => { finish = () => resolve(models); }));
+    const host = { config: { models: async () => models, activateModel } } as unknown as HostContext;
+    const initial = createInitialProjection("actor", "duya.coding/v1");
+    const projection = { ...initial, entries: [{
+      actor_id: "actor", entry_id: "model", entry_seq: 1, parent_id: null, created_at_ms: 0,
+      kind: CODING_MODEL_PROFILE_ENTRY, data: { kind: CODING_MODEL_PROFILE_ENTRY, profileId: id },
+    }] };
+    const onSend = vi.fn(async () => {});
+    render(<ModelCatalogProvider host={host}>
+      <UiShellHost activated={activateUi({})} projection={projection} onSend={onSend} />
+    </ModelCatalogProvider>);
+    // Let the catalogue settle before exercising missing vs cold-mounted routes.
+    await act(async () => {});
+    fireEvent.change(screen.getByRole("textbox", { name: "Message input" }), { target: { value: "Follow up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+    if (available) {
+      await waitFor(() => expect(activateModel).toHaveBeenCalledWith({ ...profile, baseUrl: undefined }));
+      expect(onSend).not.toHaveBeenCalled();
+      finish?.();
+      await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("Follow up"));
+    } else {
+      expect(await screen.findByText(/This session’s model is unavailable/)).toBeInTheDocument();
+      expect(activateModel).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+    }
   });
 
   it("does not misrepresent context metadata as an additional selectable route", () => {

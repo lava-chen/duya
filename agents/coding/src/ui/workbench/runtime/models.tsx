@@ -67,7 +67,7 @@ export interface ModelCatalog {
   refresh(): void;
   remember(option: ModelOption, effort: ThinkingLevel): void;
   optionForProfile(profileId: string): ModelOption | undefined;
-  activate(option: ModelOption): Promise<string>;
+  activate(option: ModelOption, expectedProfile?: string): Promise<string>;
 }
 
 const EMPTY: ModelCatalog = {
@@ -110,10 +110,14 @@ export function ModelCatalogProvider({ host, children }: { host: HostContext; ch
         providerId: profile.providerId, accountId: profile.accountId!, modelId: profile.modelId, baseUrl: profile.baseUrl,
       })) : undefined;
     },
-    async activate(option) {
+    async activate(option, expectedProfile) {
       const candidate = current.current && catalogModelOptions(current.current, true).find(row => row.id === option.id);
       if (!config?.activateModel || !candidate) throw new Error("This account or model is not available. Refresh the model picker.");
-      const { id, models: result } = await activateCatalogModel(config, candidate);
+      if (expectedProfile && !candidate.profileIds.includes(expectedProfile)) {
+        throw new Error("The session’s selected model profile is no longer available.");
+      }
+      const { id, models: result } = await activateCatalogModel(config, candidate, expectedProfile);
+      if (expectedProfile && id !== expectedProfile) throw new Error("The selected model binding changed unexpectedly.");
       if (result) {
         current.current = result;
         setModels(result);

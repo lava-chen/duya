@@ -292,8 +292,12 @@ export function SessionStage({
         if (!await newChat.submit(text, drafts.length ? drafts : undefined, mentions.length ? mentions : undefined, model, plan)) return;
         firstOutput.current = { start: submittedAt };
       }else{
-        if (models.canActivate && !models.loading && modelProfile?.startsWith("catalog-") && !selection) {
-          throw new Error(zh ? "当前会话的模型已不可用，请选择其他模型。" : "This session’s model is unavailable. Choose a model before sending.");
+        if (models.canActivate && modelProfile?.startsWith("catalog-")) {
+          if (models.loading) throw new Error(zh ? "正在读取模型目录，请稍候。" : "Loading model options. Try again in a moment.");
+          if (!selection) throw new Error(zh ? "当前会话的模型已不可用，请选择其他模型。" : "This session’s model is unavailable. Choose a model before sending.");
+          // Model profile selection survives a Kernel restart, its provider mount
+          // does not. Restore only this exact binding before delivering input.
+          await models.activate(selection, modelProfile);
         }
         const send=running&&onSteer?onSteer:onSend;
         if(!send)return;
