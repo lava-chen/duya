@@ -21,6 +21,17 @@ const remoteMcp = desktopRemoteMcp(kernel);
 const services = desktopPluginServices(kernel, remoteMcp);
 let window: BrowserWindow | undefined;
 let quitting = false;
+const traceShutdown = process.env.DUYA_TEST_TRACE_SHUTDOWN === "1";
+async function shutdownPhase(label: string, run: () => Promise<unknown>) {
+  if (traceShutdown) process.stderr.write(`DUYA_TEST_SHUTDOWN ${label} start\n`);
+  try {
+    await run();
+    if (traceShutdown) process.stderr.write(`DUYA_TEST_SHUTDOWN ${label} done\n`);
+  } catch (error) {
+    if (traceShutdown) process.stderr.write(`DUYA_TEST_SHUTDOWN ${label} failed\n`);
+    throw error;
+  }
+}
 
 function show() {
   if (window) { window.show(); window.focus(); return; }
@@ -42,6 +53,9 @@ else {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
-    void services.stop().catch(() => {}).then(() => remoteMcp.shutdown().catch(() => {})).then(() => kernel.stop()).finally(() => app.quit());
+    void shutdownPhase("services", () => services.stop()).catch(() => {})
+      .then(() => shutdownPhase("remote-mcp", () => remoteMcp.shutdown()).catch(() => {}))
+      .then(() => shutdownPhase("kernel", () => kernel.stop()))
+      .finally(() => app.quit());
   });
 }

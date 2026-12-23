@@ -139,11 +139,22 @@ export function createKernelHost(executable: string) {
     const running = child;
     if (!running) return Promise.resolve();
     stopTask = new Promise<void>(resolve => {
+      const trace = process.env.DUYA_TEST_TRACE_SHUTDOWN === "1";
+      const snapshot = (phase: string) => {
+        if (trace) process.stderr.write(
+          `DUYA_TEST_SHUTDOWN kernel-child ${phase} pid=${running.pid ?? "unknown"} exit=${running.exitCode ?? "none"} signal=${running.signalCode ?? "none"} stdoutEnded=${running.stdout?.readableEnded ?? "n/a"} stderrEnded=${running.stderr?.readableEnded ?? "n/a"}\n`);
+      };
+      const onExit = () => snapshot("exit");
+      if (trace) { snapshot("start"); running.once("exit", onExit); }
       const timeout = setTimeout(() => {
-        if (process.platform === "win32") running.kill();
-        else running.kill("SIGKILL");
+        const sent = process.platform === "win32" ? running.kill() : running.kill("SIGKILL");
+        snapshot(sent ? "fallback-sent" : "fallback-no-child");
       }, 3000);
-      running.once("close", () => { clearTimeout(timeout); stopTask = undefined; resolve(); });
+      running.once("close", () => {
+        if (trace) running.off("exit", onExit);
+        snapshot("close");
+        clearTimeout(timeout); stopTask = undefined; resolve();
+      });
       if (process.platform === "win32") running.kill();
       else running.kill("SIGINT");
     });
