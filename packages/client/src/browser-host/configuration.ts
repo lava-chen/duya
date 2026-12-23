@@ -110,7 +110,7 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web", l
     return mergeMcp(mountedMcp(resources), configured);
   };
   const agentModels: HostConfigPort = {
-    models: () => models(),
+    models: (force = false) => models(force),
     listMcpServices: mcp,
     registeredMcpTools: async () => {
       const { resources } = await kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix });
