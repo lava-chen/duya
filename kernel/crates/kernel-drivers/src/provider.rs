@@ -5,20 +5,26 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use serde_json::json;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::RwLock;
+#[cfg(unix)]
 use tokio::time::{Instant, timeout_at};
 
-use duya_protocol::{
-    JsonValue, KernelError, KernelErrorCode, MAX_FRAME_BYTES, ProviderEndpoint, PushEvent,
-    ResourceDescriptor, UsageTotals, WireFrame,
-};
+use duya_protocol::{JsonValue, KernelError, KernelErrorCode, ProviderEndpoint, ResourceDescriptor};
+#[cfg(unix)]
+use duya_protocol::{MAX_FRAME_BYTES, PushEvent, UsageTotals, WireFrame};
 
-use crate::model_service_routes::{Admission, ColdLoad, ModelServiceRoutes};
+#[cfg(unix)]
+use crate::model_service_routes::{Admission, ColdLoad};
+use crate::model_service_routes::ModelServiceRoutes;
 use crate::{DispatchContext, DriverOutcome};
 
 /// Callback invoked for `ProviderEndpoint::CurrentConnection` reverse-RPC calls.
@@ -65,6 +71,7 @@ impl ProviderRegistry {
     }
 
     /// Registers a provider prefix under `/models/` or `/ext/` (no overlapping prefixes).
+    #[cfg(unix)]
     pub async fn register(
         &self,
         prefix: String,
@@ -138,6 +145,18 @@ impl ProviderRegistry {
         Ok(())
     }
 
+    #[cfg(not(unix))]
+    pub async fn register(
+        &self,
+        _prefix: String,
+        _endpoint: ProviderEndpoint,
+        _descriptors: Vec<ResourceDescriptor>,
+        _owner_connection_id: Option<String>,
+        _reverse_invoke: Option<ReverseInvokeFn>,
+    ) -> Result<(), KernelError> {
+        Err(provider_transport_unavailable())
+    }
+
     pub async fn unregister(&self, prefix: &str) -> Result<bool, KernelError> {
         let norm = normalize_prefix(prefix)?;
         Ok(self.providers.write().await.remove(&norm).is_some())
@@ -194,6 +213,7 @@ impl ProviderRegistry {
         best.map(|(p, _)| p.clone())
     }
 
+    #[cfg(unix)]
     pub async fn invoke(
         &self,
         resource: &str,
@@ -278,10 +298,30 @@ impl ProviderRegistry {
             }
         }
     }
+
+    #[cfg(not(unix))]
+    pub async fn invoke(
+        &self,
+        _resource: &str,
+        _action: &str,
+        _args: JsonValue,
+        _ctx: DispatchContext,
+    ) -> Result<DriverOutcome, KernelError> {
+        Err(provider_transport_unavailable())
+    }
+}
+
+#[cfg(not(unix))]
+fn provider_transport_unavailable() -> KernelError {
+    KernelError::new(
+        KernelErrorCode::DriverError,
+        "Provider registration and dispatch require an authenticated platform transport",
+    )
 }
 
 /// After the request may have reached a side-effecting provider, transport failure is
 /// not proof that the operation failed. Leave the durable intent unresolved.
+#[cfg(unix)]
 fn missing_provider_receipt(
     ctx: &DispatchContext,
     code: KernelErrorCode,
@@ -294,6 +334,7 @@ fn missing_provider_receipt(
     }
 }
 
+#[cfg(unix)]
 async fn invoke_uds_provider(
     socket_path: &str,
     resource: &str,
@@ -487,7 +528,7 @@ fn resource_matches_prefix(resource: &str, prefix: &str) -> bool {
     resource == base || resource.starts_with(prefix)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -522,7 +563,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod model_registration_tests {
     use super::*;
 
@@ -567,5 +608,38 @@ mod model_registration_tests {
         assert_eq!(registry.find_descriptor("/models/default", "complete").await, Some(default));
         let another = ProviderEndpoint::UnixSocket { path: "/tmp/another.sock".into() };
         assert!(registry.register("/models/".into(), another, vec![model("/models/other")], None, None).await.is_err());
+    }
+}
+
+
+#[cfg(all(test, not(unix)))]
+mod unavailable_transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn provider_registration_rejects_all_unverified_endpoints_without_mounting() {
+        let registry = ProviderRegistry::new();
+        for endpoint in [
+            ProviderEndpoint::UnixSocket {
+                path: "not-a-provider".into(),
+            },
+            ProviderEndpoint::CurrentConnection,
+        ] {
+            let reverse: ReverseInvokeFn =
+                Arc::new(|_, _, _, _| panic!("unverified provider was dispatched"));
+            let error = registry
+                .register(
+                    "/ext/fixture/".into(),
+                    endpoint,
+                    Vec::new(),
+                    Some("unverified-owner".into()),
+                    Some(reverse),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("authenticated platform transport"));
+            assert_eq!(registry.count().await, 0);
+            assert!(registry.list_all_descriptors().await.is_empty());
+        }
     }
 }

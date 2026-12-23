@@ -2,14 +2,18 @@
 //! The dynamic Provider remains responsible for credentials and wire protocols.
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::OpenOptions,
-    io::{ErrorKind, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+};
+
+#[cfg(unix)]
+use std::{
+    fs::OpenOptions,
+    io::{ErrorKind, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
 use duya_protocol::{KernelError, KernelErrorCode};
@@ -118,6 +122,7 @@ fn valid_profile(value: &str) -> bool {
 }
 
 impl ModelServiceRoutes {
+    #[cfg(unix)]
     pub fn load(data_dir: &Path) -> Result<Self, String> {
         let file = match OpenOptions::new()
             .read(true)
@@ -143,6 +148,15 @@ impl ModelServiceRoutes {
             return Err(format!("{CONFIG_NAME} exceeds size limit"));
         }
         Self::parse(&text)
+    }
+
+    #[cfg(not(unix))]
+    pub fn load(_data_dir: &Path) -> Result<Self, String> {
+        // No verified root capability is available here. In particular,
+        // a missing configuration must not silently bypass this trust gate.
+        Err(format!(
+            "{CONFIG_NAME} requires a verified platform state root"
+        ))
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -385,6 +399,7 @@ mod tests {
         assert!(ModelServiceRoutes::parse(&format!("{CONFIG}{duplicate_alias}")).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn configuration_requires_a_safe_owner_written_file() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -408,5 +423,27 @@ mod tests {
         std::fs::rename(&file, &backing).unwrap();
         symlink(&backing, &file).unwrap();
         assert!(ModelServiceRoutes::load(dir.path()).is_err());
+    }
+}
+
+
+#[cfg(all(test, not(unix)))]
+mod unavailable_root_tests {
+    use super::*;
+
+    #[test]
+    fn model_service_config_rejects_before_opening_or_creating_any_path() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config_root = root.path().to_path_buf();
+        for state in ["present", "absent"] {
+            if state == "present" {
+                std::fs::write(config_root.join(CONFIG_NAME), "untrusted data").unwrap();
+            } else {
+                config_root = config_root.join("unverified-root");
+            }
+            let error = ModelServiceRoutes::load(&config_root).err().unwrap();
+            assert_eq!(error, format!("{CONFIG_NAME} requires a verified platform state root"));
+        }
+        assert!(!config_root.exists());
     }
 }
