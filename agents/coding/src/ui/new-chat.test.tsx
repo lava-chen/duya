@@ -3,7 +3,7 @@ import React from "react";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { HostContext } from "@duya/ui";
+import type { HostContext, HostModelInput } from "@duya/ui";
 import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
 import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { codingUi } from "./index";
@@ -241,4 +241,49 @@ it.each(["ask", "trusted", "restricted"])("honors folder trust (%s) when picking
   }
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(createSession).not.toHaveBeenCalled();
+});
+
+it("blocks a fresh first Send before createSession until a catalog model is explicitly selected and activated", async () => {
+  rememberWorkspace("/workspace/isolated");
+  const send = vi.fn(async () => ({ seq: 1, actor_woken: true }));
+  const hub = fixtureSessionHub(actorId => ({ actorId, store: fixtureSessionStore(actorId, "duya.coding/v1"), send }), []);
+  const createSession = vi.fn(async (_input: CreateSessionInput) => ({ actor_id: "new" }));
+  const account = { accountId: "fixture", providerId: "openai-compatible", label: "Fixture" };
+  const baseUrl = "http://127.0.0.1:1024/v1";
+  const modelId = "turn-fixture";
+  const state = { profiles: [], accounts: [account], catalog: [{ providerId: account.providerId,
+    accountId: account.accountId, baseUrl, modelId, supportsThinking: false }] };
+  const activateModel = vi.fn(async (profile: HostModelInput) => ({ ...state, profiles: [profile] }));
+  const workspaceBinding = vi.fn((cwd: string): EnvironmentBinding => ({
+    environment: { kind: "local", id: "local:default" },
+    workspace: { roots: [{ path: cwd, mode: "read_write" }], cwd, alias: "/workspace" },
+    profile: "workspace",
+    overrides: { network: null, read_roots: [], write_roots: [], deny_read: [], env: null, caches: null, env_vars: {} },
+  }));
+  const host = {
+    canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(), bridge: {},
+    config: { models: async () => state, activateModel },
+    sessions: { withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub, workspaceBinding },
+  } as unknown as HostContext;
+  render(<codingUi.View host={host} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Workspace", exact: true })).toHaveTextContent("isolated"));
+  const picker = screen.getByRole("button", { name: "Model", exact: true });
+  fireEvent.click(picker);
+  await screen.findByRole("menuitemcheckbox", { name: modelId, exact: true });
+  fireEvent.click(picker);
+  const input = screen.getByRole("textbox", { name: "Message input" });
+  fireEvent.change(input, { target: { value: "Fixture first turn" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+  expect(await screen.findByText("Choose an available model before sending.")).toBeInTheDocument();
+  expect(activateModel).not.toHaveBeenCalled();
+  expect(createSession).not.toHaveBeenCalled();
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: modelId, exact: true }));
+  await waitFor(() => expect(picker).toHaveTextContent(modelId));
+  fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(activateModel).toHaveBeenCalledOnce();
+  expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    metadata: { modelProfile: activateModel.mock.calls[0][0].id },
+  }));
 });

@@ -1,14 +1,21 @@
 /** Exercise the installed Desktop product, not an unpacked build or dev harness. */
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import { connectWsClient } from "../../../sdk/typescript/packages/client-sdk/ws.mjs";
+import { classifyAdmissionAlert, observeDesktopAdmission } from "./desktop-admission-evidence.mjs";
 import { checkEmbeddedKernel } from "./check-embedded-kernel.mjs";
 
 const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-export async function smokeInstalledCoding({ executable, root, platformLabel, processProbe, cleanupProvider, isolateUnixHome = false }) {
+export async function smokeInstalledCoding({ executable, unpackaged, root, platformLabel, processProbe, cleanupProvider, isolateUnixHome = false }) {
+  assert.notEqual(Boolean(executable), Boolean(unpackaged), "Use exactly one Desktop launch mode");
+  if (unpackaged) {
+    assert.equal(typeof unpackaged.main, "string");
+    assert.equal(typeof unpackaged.kernel, "string");
+  }
   const data = join(root, "data");
   const workspace = join(root, "workspace");
   const calls = [];
@@ -21,8 +28,14 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     .filter(([key]) => !/^(DUYA_|OPENAI_|ANTHROPIC_)/i.test(key)));
   Object.assign(env, { DUYA_DATA_ROOT: data, DUYA_MODEL_NAME: modelId, DUYA_MODEL_PROTOCOL: "openai",
     DUYA_MODEL_API_KEY: "fixture-only", NO_PROXY: "127.0.0.1,localhost" });
+  if (unpackaged) env.DUYA_KERNEL_BIN = unpackaged.kernel;
   const model = createServer(async (req, res) => {
     try {
+      if (req.method === "GET" && req.url === "/v1/models") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ object: "list", data: [{ id: modelId, object: "model" }] }));
+        return;
+      }
       const body = [];
       let bytes = 0;
       for await (const chunk of req) {
@@ -51,11 +64,20 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
   let app, client;
   let ownerPid;
   const processId = (kill = false) => processProbe({ data, ownerPid, kill });
+  const admissionProbes = new WeakMap();
+  const attachProbe = page => {
+    if (!admissionProbes.has(page)) admissionProbes.set(page, observeDesktopAdmission(page));
+  };
   async function launch() {
-    app = await _electron.launch({ executablePath: executable,
-      args: [`--user-data-dir=${join(root, "profile")}`, "--lang=en-US"], env, timeout: 30_000 });
+    app = await _electron.launch({
+      ...(unpackaged ? {} : { executablePath: executable }),
+      args: [...(unpackaged ? [unpackaged.main] : []), `--user-data-dir=${join(root, "profile")}`, "--lang=en-US"],
+      env, timeout: 30_000,
+    });
     ownerPid = app.process().pid;
+    app.on("window", attachProbe);
     const page = await app.firstWindow();
+    attachProbe(page);
     await expect(page.locator("[data-duya-shell]")).toHaveAttribute("data-active-plugin", "builtin:duya-coding",
       { timeout: 30_000 });
     const endpoint = await page.evaluate(() => window.duyaHost.kernel.getEndpoint());
@@ -80,6 +102,16 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     }
     await new Promise((ok, fail) => { model.once("error", fail); model.listen(0, "127.0.0.1", ok); });
     env.DUYA_MODEL_BASE_URL = `http://127.0.0.1:${model.address().port}/v1`;
+    // Environment creates the Kernel's default route; the product model
+    // catalog is independently backed by ready account records + discovery.
+    const accountId = "installed-desktop-fixture";
+    await writeFile(join(data, "accounts.json"), JSON.stringify({
+      [accountId]: {
+        meta: { accountId, providerId: "openai-compatible", authType: "api_key", label: "Installed Desktop fixture",
+          status: "ready", endpointOrigin: new URL(env.DUYA_MODEL_BASE_URL).origin, endpointBaseUrl: env.DUYA_MODEL_BASE_URL },
+        credential: { type: "api_key", key: "fixture-only" },
+      },
+    }), { flag: "wx", mode: 0o600 });
     begin("installed-launch");
     const page = await launch();
     pass();
@@ -130,10 +162,37 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     const hasTurn = async (id, text) => (await client.actors.entries({ actor_id: id, after_seq: 0, limit: 100 }))
       .entries.some(row => row.kind === "conversation.assistant_turn" && JSON.stringify(row.data).includes(text));
     try {
+      begin("first-model-chosen-in-catalog");
+      const selectable = await page.evaluate(async ({ account, model }) => {
+        const result = await window.duyaHost.modelCatalog.list(true);
+        return result.catalog.some(row => row.providerId === "openai-compatible" &&
+          row.accountId === account && row.modelId === model && row.enabled !== false);
+      }, { account: accountId, model: modelId });
+      assert.equal(selectable, true, "The real catalog did not discover the isolated fixture model");
+      // Keep independent title generation from looking like a replay of the
+      // Coding turn when counting model requests.
+      await page.evaluate(() => window.duyaHost.pluginService("builtin:duya-coding", "coding-title-settings-save", "off"));
+      const picker = page.getByRole("button", { name: "Model", exact: true });
+      await picker.click();
+      await page.getByRole("menuitemcheckbox", { name: modelId, exact: true }).click();
+      await expect(picker).toHaveText(modelId);
+      pass();
       begin("actor-created");
       await send(prompt);
       await expect.poll(async () => !!(actorId = await findCoding()), { timeout: 15_000 }).toBe(true);
+      const routeId = "catalog-" + createHash("sha256").update(
+        JSON.stringify(["openai-compatible", accountId, modelId, env.DUYA_MODEL_BASE_URL]),
+      ).digest("hex");
+      const { actor } = await client.actors.get(actorId);
+      assert.equal(actor.metadata?.modelProfile === routeId, true, "Actor was not admitted with the selected model profile");
+      const { resources } = await client.resources.list("/models/");
+      assert.equal(resources.some(row => row.resource === `/models/${routeId}` && row.action === "complete"),
+        true, "Selected model was not activated in the Kernel");
       pass();
+      if (unpackaged) {
+        console.log("PASS: native unpackaged admission (catalog, model selection, active route, actor). Reply and recovery not evaluated.");
+        return;
+      }
       begin("first-request-observed");
       await expect.poll(() => calls.length, { timeout: 30_000 }).toBeGreaterThan(0);
       assert.deepEqual(calls, expectedCalls);
@@ -155,10 +214,15 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
         })().catch(() => ({ probe: "unavailable" })),
         new Promise(resolve => { const timer = setTimeout(() => resolve({ probe: "timeout" }), 3000); timer.unref(); }),
       ]);
-      const visibleAlertCount = await page.getByRole("alert").filter({ visible: true }).count().catch(() => -1);
+      const alerts = await page.getByRole("alert").filter({ visible: true }).allTextContents().catch(() => null);
+      const visibleAlertCount = alerts?.length ?? -1;
+      const alertCategories = (alerts ?? []).slice(0, 10).map(classifyAdmissionAlert);
+      // Empty outcomes only mean no spawn frame was observed, not definitive proof
+      // the socket was attached early enough to see every request.
+      const observedSpawnOutcomes = admissionProbes.get(page)?.() ?? [];
       const trustPromptVisible = await trust.isVisible().catch(() => null);
       console.error("Installed Coding evidence:", JSON.stringify({ ...diagnostics, rendererErrors,
-        visibleAlertCount, trustPromptVisible,
+        visibleAlertCount, alertCategories, observedSpawnOutcomes, trustPromptVisible,
         fixtureRequests: calls.length, matchedFixtureRequests: calls.filter(row => row.matching).length }));
       throw error;
     }

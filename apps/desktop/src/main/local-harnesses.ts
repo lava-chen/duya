@@ -14,6 +14,7 @@ import {
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { resolveDesktopNodeRuntime } from "./node-runtime";
+import { resolveProviderWorkerLaunch } from "./provider-worker-launch";
 
 export interface LocalHarnessKernelTarget {
   localSocketPath(): string;
@@ -94,9 +95,11 @@ export function desktopLocalHarnesses(
     ]),
   ];
   const runtime = resolveDesktopNodeRuntime({ isPackaged, execPath, env });
-  const workerLaunch = isPackaged && resourcesPath && process.platform !== "win32"
-    ? { program: runtime.program, entrypoint: join(resourcesPath, "bin", "provider-worker.cjs"), env: runtime.env }
-    : undefined;
+  // Both the packaged and unpackaged Electron main bundles use the same
+  // build-generated standalone POSIX worker, never renderer-supplied paths.
+  const workerLaunch = resolveProviderWorkerLaunch({
+    platform: process.platform, isPackaged, resourcesPath, desktopBundleDir: __dirname, runtime,
+  });
 
   const registeredTemplates = new Set<string>();
   let bootstrappedSocket: string | undefined;

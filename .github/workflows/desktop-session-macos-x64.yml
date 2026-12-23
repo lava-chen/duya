@@ -1,15 +1,15 @@
-name: Intel Mac installed Desktop session diagnostic
+name: Intel Mac unpackaged Desktop admission diagnostic
 
 on:
   push:
-    branches: [test/desktop-session-macos-x64-20261222]
+    branches: [test/desktop-admission-macos-x64-20261223]
 
 permissions:
   contents: read
 
 jobs:
-  installed-desktop:
-    if: github.ref == 'refs/heads/test/desktop-session-macos-x64-20261222'
+  unpackaged-desktop:
+    if: github.ref == 'refs/heads/test/desktop-admission-macos-x64-20261223'
     runs-on: macos-15-intel
     timeout-minutes: 35
     env:
@@ -43,19 +43,12 @@ jobs:
           set -euo pipefail
           node node_modules/electron/install.js
           npm run -w @duya/desktop build
-      - name: Build and stage native Kernel
+      - name: Build native Kernel
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal
           cargo +stable build --locked --manifest-path kernel/Cargo.toml --release -p kerneld --bin duya-kerneld
-          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform darwin --arch x64
-      - name: Build local diagnostic DMG and verify staged payload
+      - name: Verify Desktop model catalog, route and actor without packaging
         run: |
           set -euo pipefail
-          npm run -w @duya/desktop package:built -- --mac dmg --x64 --publish never
-          node apps/desktop/scripts/verify-packaged-parity.mjs --platform darwin --arch x64
-      - name: Verify installed Desktop trust, actor, first reply and second turn after forced restart
-        run: |
-          set -euo pipefail
-          version=$(node -p 'require("./apps/desktop/package.json").version')
-          bash apps/desktop/scripts/check-macos-dmg.sh "apps/desktop/release/DUYA-$version-x64.dmg" x64 --coding-recovery
+          node apps/desktop/scripts/smoke-macos-admission.mjs kernel/target/release/duya-kerneld x64
