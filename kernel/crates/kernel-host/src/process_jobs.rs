@@ -22,7 +22,6 @@ const MAX_LOG_BYTES: usize = 64 * 1024;
 const MAX_LOG_CHUNKS: usize = 256;
 const CHUNKS_PER_PAGE: usize = 16;
 const MAX_FINISHED_LOGS: usize = 32;
-#[cfg(unix)]
 const LOG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 #[cfg(unix)]
 const MAX_LOG_FILE_BYTES: u64 = 512 * 1024;
