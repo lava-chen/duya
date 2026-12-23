@@ -213,7 +213,7 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web", l
     return inventory;
   };
   const agentModels: HostConfigPort = {
-    models: () => models(),
+    models: (force = false) => models(force),
     peekModels: () => cachedModels,
     listMcpServices: mcp,
     registeredMcpTools: async () => {

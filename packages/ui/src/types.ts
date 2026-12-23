@@ -92,7 +92,7 @@ export interface HostMcpService {
   toolNames:readonly string[];
 }
 export interface HostConfigPort {
-  models(): Promise<HostModels>;
+  models(force?: boolean): Promise<HostModels>;
   peekModels?(): HostModels | undefined;
   saveModel(input: HostModelInput): Promise<HostModels>;
   activateModel?(input: HostModelInput): Promise<HostModels>;

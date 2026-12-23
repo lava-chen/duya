@@ -96,7 +96,7 @@ export function ModelCatalogProvider({ host, children }: { host: HostContext; ch
     let live = true;
     // Keep existing models visible and only block with loading when nothing is cached yet.
     if (!current.current) setLoading(true);
-    void config.models().then(
+    void config.models(revision > 0).then(
       result => {
         if (!live) return;
         lastModelsByConfig.set(config, result);
