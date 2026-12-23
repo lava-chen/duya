@@ -38,6 +38,7 @@ extraResources:
     filter: [duya-kerneld, duya-kerneld.exe, kernel-candidate.json]
 afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign.js
+artifactBuildStarted: scripts/guard-appimage-sandbox.cjs
 
 mac:
   extraResources:
