@@ -21,4 +21,9 @@ module.exports = async function afterPack({ appOutDir, arch, electronPlatformNam
   execFileSync(process.execPath, [
     path.join(__dirname, 'verify-bundled-coding.mjs'), resources, packager.projectDir,
   ], { stdio: 'inherit' });
+  if (electronPlatformName === 'darwin' || electronPlatformName === 'linux') {
+    execFileSync(process.execPath, [
+      path.join(__dirname, 'verify-packaged-posix-worker.mjs'), resources, packager.projectDir,
+    ], { stdio: 'inherit' });
+  }
 };
