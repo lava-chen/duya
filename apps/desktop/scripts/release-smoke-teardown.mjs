@@ -1,6 +1,6 @@
 // A bounded diagnostic for the smoke fixture, not a production shutdown fix.
 export async function finishReleaseSmoke({
-  app, removeProfile, timeoutMs = 6000, log = console.log,
+  app, removeProfile, requestQuit, timeoutMs = 6000, log = console.log,
 }) {
   async function phase(name, action, details = () => "") {
     const start = Date.now();
@@ -25,7 +25,31 @@ export async function finishReleaseSmoke({
     const child = app.process();
     const details = () =>
       ` pid=${child.pid ?? "unknown"} exit=${child.exitCode ?? "none"} signal=${child.signalCode ?? "none"} stdoutEnded=${child.stdout?.readableEnded ?? "n/a"} stderrEnded=${child.stderr?.readableEnded ?? "n/a"}`;
-    await phase("Playwright Electron close", () => app.close(), details);
+    if (requestQuit) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`Electron exited before the shutdown request:${details()}`);
+      }
+      let onClose;
+      try {
+        await phase("Electron graceful process shutdown", async () => {
+          const closed = new Promise((resolve, reject) => {
+            onClose = (code, signal) => {
+              if (code !== 0 || signal !== null || !child.stdout?.readableEnded || !child.stderr?.readableEnded) {
+                reject(new Error(`Electron process or pipes did not close cleanly:${details()}`));
+              } else {
+                resolve();
+              }
+            };
+            child.once("close", onClose);
+          });
+          await Promise.all([closed, Promise.resolve().then(requestQuit)]);
+        }, details);
+      } finally {
+        if (onClose) child.off("close", onClose);
+      }
+    } else {
+      await phase("Playwright Electron close", () => app.close(), details);
+    }
     if (child.exitCode === null || child.signalCode !== null || child.exitCode !== 0) {
       throw new Error(`Electron did not exit normally:${details()}`);
     }

@@ -41,3 +41,34 @@ test("profile cleanup timeout is reported apart from a completed close", async (
   assert.match(log[1], /OK: Playwright Electron close/);
   assert.match(log[3], /FAIL: remove isolated profile/);
 });
+
+test("Linux smoke checks real exit and pipe close instead of waiting on Playwright cleanup", async () => {
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["-e",
+    "process.stdin.once('data', () => process.exit(0)); process.stdin.resume()"]);
+  child.stdout.resume(); child.stderr.resume();
+  let cleaned = false;
+  await finishReleaseSmoke({
+    app: { process: () => child, close: () => assert.fail("must not wait for wrapper close") },
+    requestQuit: () => { child.stdin.end("quit"); },
+    removeProfile: async () => { cleaned = true; },
+    log: () => {},
+  });
+  assert.equal(cleaned, true);
+  assert.equal(child.exitCode, 0);
+  assert.equal(child.listenerCount("close"), 0);
+});
+
+test("Linux smoke rejects a real nonzero exit and preserves profile until outer cleanup", async () => {
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["-e",
+    "process.stdin.once('data', () => process.exit(13)); process.stdin.resume()"]);
+  child.stdout.resume(); child.stderr.resume();
+  await assert.rejects(finishReleaseSmoke({
+    app: { process: () => child },
+    requestQuit: () => { child.stdin.end("quit"); },
+    removeProfile: () => assert.fail("cannot clean profile on failure"),
+    log: () => {},
+  }), /did not close cleanly.*exit=13/);
+  assert.equal(child.listenerCount("close"), 0);
+});

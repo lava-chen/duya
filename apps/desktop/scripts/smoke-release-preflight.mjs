@@ -46,6 +46,11 @@ try {
 try {
   await finishReleaseSmoke({
     app,
+    requestQuit: app && process.platform === "linux"
+      ? () => app.evaluate(({ app: electronApp }) => {
+          setImmediate(() => electronApp.quit());
+        })
+      : undefined,
     removeProfile: () => rm(root, { recursive: true, force: true, maxRetries: 3 }),
   });
 } catch (teardownError) {
