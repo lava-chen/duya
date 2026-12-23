@@ -9,7 +9,7 @@ import type { KernelEndpoint } from "../shared/ipc-contract";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-const owned: KernelEndpoint = { mode: "embedded", localConnectorHost: true, wsUrl: "ws://127.0.0.1:1234", token: "fixture" };
+const owned: KernelEndpoint = { mode: "embedded", localConnectorHost: true, wsUrl: "ws://127.0.0.1:1234", token: "a".repeat(64) };
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "packaged-harness-test-"));
@@ -63,20 +63,68 @@ describe("packaged Harness registration", () => {
     expect(() => packagedHarnessRegistrations(resources, data, "node")).toThrow(/directory/);
   });
 
-  it("never registers on external routes and registers once per owned endpoint, including recovery", async () => {
+  it("authenticates and registers once per owned endpoint, including recovery", async () => {
     const { resources, data } = fixture();
-    const register = vi.fn(async () => {}), close = vi.fn();
+    const register = vi.fn(async () => ({ registered: true })), close = vi.fn();
     const connect = vi.fn(async () => ({ harnesses: { register }, close }));
-    const bootstrap = packagedHarnessBootstrap({
-      localSocketPath: () => "/verified.sock", localPluginDataDir: () => data,
-    }, { packaged: true, resources, executable: "node", connect: connect as never });
-    await bootstrap.prepare({ ...owned, mode: "external" });
-    expect(connect).not.toHaveBeenCalled();
-    await Promise.all([bootstrap.prepare(owned), bootstrap.prepare(owned)]);
+    const bootstrap = packagedHarnessBootstrap({ localPluginDataDir: () => data },
+      { packaged: true, resources, executable: "node", connect: connect as never });
+    expect(await Promise.all([bootstrap.prepare(owned), bootstrap.prepare(owned)])).toEqual([true, true]);
     expect(register).toHaveBeenCalledTimes(1);
-    await bootstrap.prepare({ ...owned, token: "new-owned-connection" });
+    const successor = { ...owned, token: "b".repeat(64) };
+    expect(await bootstrap.prepare(successor)).toBe(true);
     expect(register).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(2);
-    expect(connect.mock.calls).toEqual([["/verified.sock"], ["/verified.sock"]]);
+    expect(connect.mock.calls).toEqual([[owned.wsUrl, { token: owned.token }], [successor.wsUrl, { token: successor.token }]]);
+  });
+
+  it("never indicates readiness on an external, unauthorized, or development route", async () => {
+    const { resources, data } = fixture();
+    const connect = vi.fn();
+    const make = (packaged: boolean) => packagedHarnessBootstrap({ localPluginDataDir: () => data },
+      { packaged, resources, executable: "node", connect });
+    const run = make(true);
+    expect(await run.prepare({ ...owned, mode: "external" })).toBe(false);
+    expect(await run.prepare({ ...owned, localConnectorHost: undefined })).toBe(false);
+    expect(await run.prepare({ ...owned, wsUrl: "wss://remote.invalid:443" })).toBe(false);
+    expect(await run.prepare({ ...owned, wsUrl: "ws://127.0.0.1:1234/other" })).toBe(false);
+    expect(await run.prepare({ ...owned, token: "invalid" })).toBe(false);
+    expect(await make(false).prepare(owned)).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("never claims readiness with missing or disabled artifacts, failed authentication, or rejected registration", async () => {
+    const { resources, data, entry, index } = fixture();
+    const register = vi.fn().mockResolvedValue({ registered: false }), close = vi.fn();
+    const connect = vi.fn().mockResolvedValue({ harnesses: { register }, close });
+    const bootstrap = packagedHarnessBootstrap({ localPluginDataDir: () => data },
+      { packaged: true, resources, executable: "node", connect });
+    const preferences = join(data, "plugins.json");
+    writeFileSync(preferences, JSON.stringify({ disabled: [entry.id] }));
+    expect(await bootstrap.prepare(owned)).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+    rmSync(preferences);
+    connect.mockRejectedValueOnce(new Error("authentication failed"));
+    await expect(bootstrap.prepare(owned)).rejects.toThrow(/authentication/);
+    await expect(bootstrap.prepare(owned)).rejects.toThrow(/not acknowledged/);
+    expect(close).toHaveBeenCalledTimes(1);
+    rmSync(index);
+    await expect(bootstrap.prepare(owned)).rejects.toThrow(/ENOENT/);
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not let readiness cross an explicit Kernel restart", async () => {
+    const { resources, data } = fixture();
+    let acknowledge!: (value: { registered: boolean }) => void;
+    const accepted = new Promise<{ registered: boolean }>(resolve => { acknowledge = resolve; });
+    const register = vi.fn(() => accepted);
+    const connect = vi.fn().mockResolvedValue({ harnesses: { register }, close: vi.fn() });
+    const bootstrap = packagedHarnessBootstrap({ localPluginDataDir: () => data },
+      { packaged: true, resources, executable: "node", connect });
+    const pending = bootstrap.prepare(owned);
+    bootstrap.reset();
+    acknowledge({ registered: true });
+    expect(await pending).toBe(false);
+    expect(await bootstrap.prepare({ ...owned, token: "c".repeat(64) })).toBe(true);
   });
 });

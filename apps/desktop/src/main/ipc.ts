@@ -7,7 +7,7 @@ import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
 import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
-import { ipc, type Theme } from "../shared/ipc-contract";
+import { ipc, type KernelEndpoint, type Theme } from "../shared/ipc-contract";
 import type { createKernelHost } from "./kernel-host";
 import { packagedHarnessBootstrap } from "./bundled-harnesses";
 import type { desktopRemoteMcp } from "./remote-mcp";
@@ -193,9 +193,12 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
   const bundledHarnesses = packagedHarnessBootstrap(kernel, {
     packaged: app.isPackaged, resources: process.resourcesPath, executable: process.execPath,
   });
+  const endpointWithHarnessReadiness = async (endpoint: KernelEndpoint): Promise<KernelEndpoint> => {
+    const ready = await bundledHarnesses.prepare(endpoint);
+    return ready ? { ...endpoint, packagedLocalHarnessReady: true } : endpoint;
+  };
   handle(ipc.endpoint, async () => {
-    const endpoint = await kernel.getEndpoint();
-    await bundledHarnesses.prepare(endpoint);
+    const endpoint = await endpointWithHarnessReadiness(await kernel.getEndpoint());
     if (endpoint.localConnectorHost) remote.restore();
     return endpoint;
   });
@@ -205,9 +208,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     await remote.shutdown();
     bundledHarnesses.reset();
     try {
-      const endpoint = await kernel.restart();
-      await bundledHarnesses.prepare(endpoint);
-      return endpoint;
+      return await endpointWithHarnessReadiness(await kernel.restart());
     }
     finally { remote.restore(); services.start(); }
   });

@@ -1,4 +1,4 @@
-import { connectClient } from "@duya-ai/client-sdk";
+import { connectWsClient } from "@duya-ai/client-sdk/ws";
 import {
   discoverLocalPlugins,
   inspectLocalHarnessArtifact,
@@ -11,7 +11,6 @@ import { join } from "node:path";
 import type { KernelEndpoint } from "../shared/ipc-contract";
 
 type BundledKernel = {
-  localSocketPath(): string;
   localPluginDataDir(): string;
 };
 
@@ -63,29 +62,44 @@ export function packagedHarnessRegistrations(resources: string, dataDir: string,
 
 export function packagedHarnessBootstrap(
   kernel: BundledKernel,
-  options: { packaged: boolean; resources: string; executable: string; connect?: typeof connectClient },
+  options: { packaged: boolean; resources: string; executable: string; connect?: typeof connectWsClient },
 ) {
-  const connect = options.connect ?? connectClient;
+  const connect = options.connect ?? connectWsClient;
   // The owned Kernel returns the same endpoint object until it restarts.
-  let registered: WeakMap<KernelEndpoint, Promise<void>> = new WeakMap();
+  let registered: WeakMap<KernelEndpoint, Promise<boolean>> = new WeakMap();
   return {
     async prepare(endpoint: KernelEndpoint) {
-      if (!options.packaged || endpoint.mode !== "embedded" || endpoint.localConnectorHost !== true) return;
-      const pending = registered.get(endpoint);
-      if (pending) return pending;
-      const task = (async () => {
-        const rows = packagedHarnessRegistrations(options.resources, kernel.localPluginDataDir(), options.executable);
-        if (!rows.length) return;
-        const client = await connect(kernel.localSocketPath());
-        try {
-          for (const row of rows) {
-            await client.harnesses.register(row.name, row.spec, { contractSlots: row.contractSlots });
-          }
-        } finally { client.close(); }
-      })();
-      registered.set(endpoint, task);
-      try { await task; }
-      catch (error) { registered.delete(endpoint); throw error; }
+      if (!options.packaged || endpoint.mode !== "embedded" || endpoint.localConnectorHost !== true) return false;
+      const address = new URL(endpoint.wsUrl);
+      if (address.protocol !== "ws:" || address.hostname !== "127.0.0.1" || !address.port ||
+          address.username || address.password || address.search || address.hash || address.pathname !== "/" ||
+          !/^[a-f0-9]{64}$/u.test(endpoint.token)) return false;
+      const generation = registered;
+      let task = generation.get(endpoint);
+      if (!task) {
+        task = (async () => {
+          const rows = packagedHarnessRegistrations(options.resources, kernel.localPluginDataDir(), options.executable);
+          if (!rows.length) return false;
+          // Prove registration on the exact authenticated endpoint returned by this owned Kernel.
+          const client = await connect(endpoint.wsUrl, { token: endpoint.token });
+          try {
+            for (const row of rows) {
+              const result = await client.harnesses.register(row.name, row.spec, { contractSlots: row.contractSlots });
+              if (result?.registered !== true) throw new Error("Packaged Harness registration was not acknowledged");
+            }
+            return true;
+          } finally { client.close(); }
+        })();
+        generation.set(endpoint, task);
+      }
+      try {
+        const ready = await task;
+        if (!ready && generation.get(endpoint) === task) generation.delete(endpoint);
+        return ready && registered === generation;
+      } catch (error) {
+        if (generation.get(endpoint) === task) generation.delete(endpoint);
+        throw error;
+      }
     },
     reset() { registered = new WeakMap(); },
   };

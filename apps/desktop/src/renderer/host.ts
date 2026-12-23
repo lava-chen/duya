@@ -9,6 +9,13 @@ function osHost(): DuyaHostApi {
   return window.duyaHost;
 }
 
+export function canCreateDesktopLocalSessions(
+  endpoint: KernelEndpoint, meta: { isDev: boolean; localHarnessDev: boolean }, requestedExternal: boolean,
+): boolean {
+  if (requestedExternal || endpoint.mode !== "embedded" || endpoint.localConnectorHost !== true) return false;
+  return meta.isDev ? meta.localHarnessDev === true : endpoint.packagedLocalHarnessReady === true;
+}
+
 export const connect: ConnectHost = async ({ restart, external }) => {
     let endpoint: KernelEndpoint;
     if (external) {
@@ -25,7 +32,7 @@ export const connect: ConnectHost = async ({ restart, external }) => {
     const kernel = await connectWsClient(endpoint.wsUrl, { token: endpoint.token });
     try {
       const meta = await osHost().app.getMeta();
-      return { kernel, mode: endpoint.mode, address: endpoint.wsUrl, canCreateLocalSessions: meta.localHarnessDev && !external, canManageLocalPlugins: meta.localMarketplace && !external,
+      return { kernel, mode: endpoint.mode, address: endpoint.wsUrl, canCreateLocalSessions: canCreateDesktopLocalSessions(endpoint, meta, Boolean(external)), canManageLocalPlugins: meta.localMarketplace && !external,
         canManageLocalConnectors: meta.localMarketplace && !external && endpoint.localConnectorHost === true };
     } catch (error) {
       kernel.close();
