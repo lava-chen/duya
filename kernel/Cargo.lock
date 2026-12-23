@@ -918,6 +918,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernel-windows-provider-bridge"
+version = "0.1.0"
+dependencies = [
+ "duya-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "kerneld"
 version = "0.1.0"
 dependencies = [

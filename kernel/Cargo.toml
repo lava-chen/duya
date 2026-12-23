@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/kernel-windows-provider-bridge",
     "crates/duya-protocol",
     "crates/kernel-core",
     "crates/kernel-environment",
