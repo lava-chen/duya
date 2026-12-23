@@ -15,6 +15,7 @@ export async function smokeInstalledCoding({ executable, unpackaged, root, platf
   if (unpackaged) {
     assert.equal(typeof unpackaged.main, "string");
     assert.equal(typeof unpackaged.kernel, "string");
+    assert.ok(["admission", "full-session"].includes(unpackaged.mode ?? "admission"));
   }
   const data = join(root, "data");
   const workspace = join(root, "workspace");
@@ -189,7 +190,7 @@ export async function smokeInstalledCoding({ executable, unpackaged, root, platf
       assert.equal(resources.some(row => row.resource === `/models/${routeId}` && row.action === "complete"),
         true, "Selected model was not activated in the Kernel");
       pass();
-      if (unpackaged) {
+      if (unpackaged && unpackaged.mode !== "full-session") {
         console.log("PASS: native unpackaged admission (catalog, model selection, active route, actor). Reply and recovery not evaluated.");
         return;
       }
@@ -221,7 +222,7 @@ export async function smokeInstalledCoding({ executable, unpackaged, root, platf
       // the socket was attached early enough to see every request.
       const observedSpawnOutcomes = admissionProbes.get(page)?.() ?? [];
       const trustPromptVisible = await trust.isVisible().catch(() => null);
-      console.error("Installed Coding evidence:", JSON.stringify({ ...diagnostics, rendererErrors,
+      console.error("Desktop Coding evidence:", JSON.stringify({ ...diagnostics, rendererErrors,
         visibleAlertCount, alertCategories, observedSpawnOutcomes, trustPromptVisible,
         fixtureRequests: calls.length, matchedFixtureRequests: calls.filter(row => row.matching).length }));
       throw error;

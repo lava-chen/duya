@@ -1,4 +1,4 @@
-name: Intel Mac unpackaged Desktop admission diagnostic
+name: Intel Mac unpackaged Desktop session diagnostic
 
 on:
   push:
@@ -48,7 +48,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install stable --profile minimal
           cargo +stable build --locked --manifest-path kernel/Cargo.toml --release -p kerneld --bin duya-kerneld
-      - name: Verify Desktop model catalog, route and actor without packaging
+      - name: Verify Desktop first reply and second turn after Kernel restart without packaging
         run: |
           set -euo pipefail
-          node apps/desktop/scripts/smoke-macos-admission.mjs kernel/target/release/duya-kerneld x64
+          node apps/desktop/scripts/smoke-macos-admission.mjs kernel/target/release/duya-kerneld x64 full-session
