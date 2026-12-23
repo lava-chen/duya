@@ -18,7 +18,7 @@
     "test": "npm run build:deps && npm run test:source",
     "test:source": "node scripts/check-shell.mjs",
     "package": "npm run build && npm run package:built -- --publish never",
-    "package:built": "electron-builder --config electron-builder.yml",
+    "package:built": "node scripts/stage-bundled-coding.mjs && electron-builder --config electron-builder.yml",
     "test:e2e": "npm run build && node scripts/smoke-shell.mjs"
   },
   "dependencies": {

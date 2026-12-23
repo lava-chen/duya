@@ -29,6 +29,10 @@ files:
   - dist/**/*
   - "!node_modules"
   - "!dist/node_modules"
+extraResources:
+  - from: dist-electron/bundled-plugins
+    to: bundled-plugins
+    filter: [index.json, coding/**/*]
 afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign.js
 

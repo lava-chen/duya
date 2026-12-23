@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type Theme } from "../shared/ipc-contract";
 import type { createKernelHost } from "./kernel-host";
+import { packagedHarnessBootstrap } from "./bundled-harnesses";
 import type { desktopRemoteMcp } from "./remote-mcp";
 import { runDesktopMenuAction } from "./menu-actions";
 import { desktopSkills } from "./skills";
@@ -182,8 +183,12 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     return remote.setWriteMode!(connectionId(id), mode);
   });
   handle(ipc.remoteMcpDisconnect, id => remote.disconnect(connectionId(id)));
+  const bundledHarnesses = packagedHarnessBootstrap(kernel, {
+    packaged: app.isPackaged, resources: process.resourcesPath, executable: process.execPath,
+  });
   handle(ipc.endpoint, async () => {
     const endpoint = await kernel.getEndpoint();
+    await bundledHarnesses.prepare(endpoint);
     if (endpoint.localConnectorHost) remote.restore();
     return endpoint;
   });
@@ -191,7 +196,12 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     mountedProfiles.clear();
     await services.stop();
     await remote.shutdown();
-    try { return await kernel.restart(); }
+    bundledHarnesses.reset();
+    try {
+      const endpoint = await kernel.restart();
+      await bundledHarnesses.prepare(endpoint);
+      return endpoint;
+    }
     finally { remote.restore(); services.start(); }
   });
   handle(ipc.pickDirectory, async () => {

@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { inspectLocalHarnessArtifact } from "@duya/plugin/node";
+
+const [resources, projectRoot] = process.argv.slice(2);
+assert(resources && projectRoot, "Expected packaged Resources and Desktop project paths");
+const output = join(resources, "bundled-plugins");
+const actualIndex = readFileSync(join(output, "index.json"), "utf8");
+const expectedIndex = readFileSync(join(projectRoot, "dist-electron", "bundled-plugins", "index.json"), "utf8");
+assert.equal(actualIndex, expectedIndex, "Packaged Harness index differs from staging");
+const index = JSON.parse(actualIndex);
+assert.equal(index.length, 1, "Expected exactly one bundled Harness");
+const [row] = index;
+assert.equal(row.directory, "coding");
+assert.equal(row.id, "builtin:duya-coding");
+const { manifest, integrity } = inspectLocalHarnessArtifact(join(output, row.directory));
+assert.equal(integrity, row.integrity, "Packaged Harness bytes differ from staging");
+assert.equal(manifest.id, row.id);
+assert.equal(manifest.version, row.version);
+assert.equal(manifest.agent.version, row.version);
+assert.equal(manifest.agent.harnessName, row.harnessName);
+assert.equal(manifest.agent.protocol.id, row.protocol);
+console.log("Packaged Coding Harness matches the staged artifact");

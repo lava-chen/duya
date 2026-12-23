@@ -15,4 +15,7 @@ module.exports = async function afterPack({ appOutDir, arch, electronPlatformNam
     '--platform', electronPlatformName,
     '--arch', Arch[arch],
   ], { stdio: 'inherit' });
+  execFileSync(process.execPath, [
+    path.join(__dirname, 'verify-bundled-coding.mjs'), resources, packager.projectDir,
+  ], { stdio: 'inherit' });
 };
