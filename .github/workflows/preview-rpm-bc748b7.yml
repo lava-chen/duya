@@ -1,0 +1,76 @@
+name: Duya isolated preview RPM - encrypted staging
+on:
+  push:
+    branches: ['preview-ci/bc748b7-rpm-isolated-v2']
+permissions:
+  contents: read
+concurrency:
+  group: preview-build-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.repository == 'lava-chen/duya' && github.event.repository.private == false && github.event.created == true && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    outputs:
+      product: ${{ steps.lock.outputs.product }}
+      node: ${{ steps.lock.outputs.node }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: lock
+        run: node .github/preview-rpm/package.mjs plan
+  package:
+    needs: plan
+    name: Package ${{ matrix.platform }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: linux, arch: x64}
+          - {runner: ubuntu-24.04-arm, platform: linux, arch: arm64}
+    env:
+      BUILD_PLATFORM: ${{ matrix.platform }}
+      BUILD_ARCH: ${{ matrix.arch }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: control
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: lava-chen/duya
+          ref: ${{ needs.plan.outputs.product }}
+          path: product
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ needs.plan.outputs.node }}
+          architecture: ${{ matrix.arch }}
+      - name: Native RPM packager tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm cpio
+      - name: Compile and package one unsigned RPM
+        shell: bash
+        run: node control/.github/preview-rpm/package.mjs package
+      - name: Encrypt package and receipts before making any artifact accessible
+        run: node control/.github/preview-rpm/seal.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: preview-rpm-encrypted-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/duya-preview-sealed/lane.tar.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
