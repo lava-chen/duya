@@ -30,6 +30,10 @@ files:
   - "!node_modules"
   - "!dist/node_modules"
 extraResources:
+  - from: ../../LICENSE
+    to: legal/DUYA-LICENSE.txt
+  - from: ../../packages/client/src/browser-host/assets/provider-logos/NOTICE.txt
+    to: legal/PROVIDER-LOGOS-NOTICE.txt
   - from: dist-electron/bundled-plugins
     to: bundled-plugins
     filter: [index.json, coding/**/*]
@@ -74,6 +78,10 @@ dmg:
       path: /Applications
 
 win:
+  extraResources:
+    - from: dist-electron/bin
+      to: bin
+      filter: [duya-model-provider-bridge.exe, node.exe, NODE-LICENSE, provider-worker.cjs, provider-runtime.json]
   icon: assets/windows/icon.ico
   target:
     - target: nsis

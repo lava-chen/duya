@@ -36,3 +36,8 @@ scripts/migrate-projects-paths.ts   text eol=lf
 # Preserve LF in prompt templates.
 *.hbs        text eol=lf
 *.md.hbs     text eol=lf
+
+# Preserve locked Rust build inputs on native Windows runners.
+kernel/Cargo.lock text eol=lf
+kernel/**/*.toml text eol=lf
+kernel/**/*.rs text eol=lf
