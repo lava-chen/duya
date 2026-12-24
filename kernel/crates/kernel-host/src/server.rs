@@ -1112,9 +1112,16 @@ async fn dispatch_client_op(
                 Some(value) if !value.is_null() => parse(value.clone())?,
                 _ => std::collections::BTreeMap::new(),
             };
-            host.templates
+            if !host
+                .templates
                 .register_with_slots(name.clone(), spec, contract_slots)
-                .await;
+                .await
+            {
+                return Err(KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    "reserved server-managed harness template name",
+                ));
+            }
             Ok(json!({ "registered": true, "name": name }))
         }
         "harnesses.unregister" => {

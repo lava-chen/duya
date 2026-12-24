@@ -22,3 +22,7 @@ export { TrustedInferenceHost, inferenceGrant, type HostInferenceLease, type Inf
 export { InferenceUsageLedger, recoverInferenceUsage } from "./model-inference-usage.js";
 export { registerHostAction, openActionForCaller, type HostActionProvider, type HostActionProviderFactory } from "./model-inference-action.js";
 export { mountInferenceIngress, type InferenceIngressOptions } from "./model-inference-ingress.js";
+export * from "./local-harness.js";
+export * from "./installed-app-admission.js";
+
+export type { InstalledAppPort } from "../browser-host/sandbox/installed-app-port.js";

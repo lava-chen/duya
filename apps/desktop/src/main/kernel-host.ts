@@ -1,6 +1,9 @@
+import { linuxOwnedAppControl, ownedLinuxAppLauncher } from "./linux-app-control";
+import type { Duplex } from "node:stream";
+import type { JsonValue } from "@duya-ai/protocol";
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +54,65 @@ function localEndpoint(root: string, socket: string): KernelEndpoint | undefined
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-export function createKernelHost(executable: string) {
+type AppKernelProofOptIn = { readonly expectedExecutableSha256: string; readonly privateLinuxAppControl?: true };
+type LiveOwnedAppProbe = {
+  readonly running: ChildProcess;
+  readonly kernelEpoch: string;
+  readonly socketPath: string;
+  readonly socketIdentity: string;
+  readonly executableIdentity: string;
+};
+
+function ownedKernelSocketIdentity(path: string): string {
+  const socket = lstatSync(path, { bigint: true });
+  const uid = process.getuid?.();
+  if (!socket.isSocket() || uid === undefined || socket.uid !== BigInt(uid)) throw new Error("Unverified local socket");
+  return `${socket.dev}:${socket.ino}`;
+}
+
+function ownedKernelImage(running: ChildProcess, expectedHash?: string): string {
+  if (process.platform !== "linux" || !running.pid || running.exitCode !== null || running.signalCode !== null) {
+    throw new Error("No live Linux child");
+  }
+  // The kernel-owned /proc link identifies the child process's loaded image,
+  // not the launch path (which could have been replaced since spawn).
+  const fd = openSync(`/proc/${running.pid}/exe`, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const before = fstatSync(fd, { bigint: true });
+    if (!before.isFile() || before.size === 0n || before.size > 64n * 1024n * 1024n) {
+      throw new Error("Unsupported Kernel image");
+    }
+    const identity = `${before.dev}:${before.ino}:${before.size}:${before.mtimeNs}:${before.ctimeNs}`;
+    if (expectedHash !== undefined) {
+      const sha = createHash("sha256");
+      const bytes = Buffer.alloc(64 * 1024);
+      let offset = 0;
+      const size = Number(before.size);
+      while (offset < size) {
+        const n = readSync(fd, bytes, 0, Math.min(bytes.length, size - offset), offset);
+        if (!n) throw new Error("Short Kernel image read");
+        sha.update(bytes.subarray(0, n));
+        offset += n;
+      }
+      if (sha.digest("hex") !== expectedHash) throw new Error("Unexpected Kernel executable digest");
+      const after = fstatSync(fd, { bigint: true });
+      if (identity !== `${after.dev}:${after.ino}:${after.size}:${after.mtimeNs}:${after.ctimeNs}`) {
+        throw new Error("Kernel image changed while verifying");
+      }
+    }
+    return identity;
+  } finally { closeSync(fd); }
+}
+
+export type OwnedAppKernelControlProbe =
+  | { readonly available: false; readonly reason: "APP_CONTROL_NOT_OPTED_IN" | "NO_VERIFIED_OWNED_KERNEL" }
+  | { readonly available: false; readonly reason: "NO_PRIVATE_PINNED_LAUNCH_PROTOCOL"; readonly kernelEpoch: string };
+
+export function createKernelHost(executable: string, appKernelProof?: AppKernelProofOptIn) {
+  let ownedAppProbe: LiveOwnedAppProbe | undefined;
+  let appControl: ReturnType<typeof linuxOwnedAppControl> | undefined;
+  const enablePrivate = process.platform === "linux" && appKernelProof?.privateLinuxAppControl === true &&
+    /^[a-f0-9]{64}$/.test(appKernelProof.expectedExecutableSha256);
   const root = process.env.DUYA_DATA_ROOT?.trim() || process.env.DUYA_DATA_DIR?.trim() || join(homedir(), ".duya");
   let child: ChildProcess | undefined;
   let pending: Promise<KernelEndpoint> | undefined;
@@ -97,12 +158,16 @@ export function createKernelHost(executable: string) {
     delete env.DUYA_GITHUB_MCP_CLIENT_ID;
     delete env.DUYA_GITHUB_MCP_CLIENT_SECRET;
 
-    const running = spawn(executable, ["serve", "--data-dir", root, "--socket", socket, "--ws-listen", "127.0.0.1:0", "--ws-token-stdin"], {
+    const running = spawn(executable, ["serve", "--data-dir", root, "--socket", socket, "--ws-listen", "127.0.0.1:0", "--ws-token-stdin",
+      ...(enablePrivate ? ["--internal-app-control"] : [])], {
       env,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: enablePrivate ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     child = running;
+    const inherited = enablePrivate ? running.stdio[3] : undefined;
+    const channel = inherited ? linuxOwnedAppControl(inherited as Duplex) : undefined;
+    appControl = channel;
     running.stdin?.on("error", () => {});
     running.stdin?.end(token);
     running.stderr?.resume();
@@ -117,6 +182,14 @@ export function createKernelHost(executable: string) {
         const found = /(?:^|\n)DUYA_WS_READY=127\.0\.0\.1:(\d+)\r?\n/.exec(output);
         if (!found) return;
         clearTimeout(timeout);
+        if (appKernelProof && process.platform === "linux" && child === running && !stopTask &&
+            /^[a-f0-9]{64}$/.test(appKernelProof.expectedExecutableSha256)) {
+          try {
+            ownedAppProbe = { running, kernelEpoch: randomUUID(), socketPath: socket,
+              executableIdentity: ownedKernelImage(running, appKernelProof.expectedExecutableSha256),
+              socketIdentity: ownedKernelSocketIdentity(socket) };
+          } catch { ownedAppProbe = undefined; }
+        }
         running.stdout?.off("data", onData);
         running.stdout?.resume();
         resolve({ wsUrl: `ws://127.0.0.1:${found[1]}/`, token, mode: "embedded", localConnectorHost: true });
@@ -125,7 +198,9 @@ export function createKernelHost(executable: string) {
       running.once("error", () => reject(new Error("Could not start the Kernel binary.")));
       running.once("close", () => {
         clearTimeout(timeout);
-        if (child === running) { child = undefined; pending = undefined; }
+        channel?.close();
+        if (appControl === channel) appControl = undefined;
+        if (child === running) { child = undefined; pending = undefined; ownedAppProbe = undefined; }
         reject(new Error("Kernel stopped before its protected endpoint was ready."));
       });
     });
@@ -133,6 +208,9 @@ export function createKernelHost(executable: string) {
   }
 
   function stop(): Promise<void> {
+    ownedAppProbe = undefined;
+    appControl?.close();
+    appControl = undefined;
     if (stopTask) return stopTask;
     const running = child;
     if (!running) return Promise.resolve();
@@ -150,8 +228,55 @@ export function createKernelHost(executable: string) {
     return discovery;
   }
 
+  function inspectOwnedAppKernelControl(): OwnedAppKernelControlProbe {
+    // Main-only observation, never starts or takes over a daemon, and never
+    // returns a generic transport credential. No private versioned Kernel App
+    // capability exists in this build. Do not reinterpret generic WS/UDS RPC
+    // or the stdin bootstrap token as that missing capability.
+    if (!appKernelProof) return { available: false, reason: "APP_CONTROL_NOT_OPTED_IN" };
+    const owned = ownedAppProbe;
+    if (owned && child === owned.running && !stopTask &&
+        !process.env.DUYA_KERNEL_WS_URL && owned.socketPath === (process.env.DUYA_KERNEL_SOCKET?.trim() || join(root, "kernel.sock"))) {
+      try {
+        if (ownedKernelImage(owned.running) === owned.executableIdentity &&
+            ownedKernelSocketIdentity(owned.socketPath) === owned.socketIdentity) {
+          return { available: false, reason: "NO_PRIVATE_PINNED_LAUNCH_PROTOCOL", kernelEpoch: owned.kernelEpoch };
+        }
+      } catch { /* broken identity revokes this generation */ }
+    }
+    ownedAppProbe = undefined;
+    return { available: false, reason: "NO_VERIFIED_OWNED_KERNEL" };
+  }
+
+  function getOwnedAppChannel() {
+    if (!appControl?.getEpoch()) return undefined;
+    const proof = inspectOwnedAppKernelControl();
+    if (proof.reason !== "NO_PRIVATE_PINNED_LAUNCH_PROTOCOL") {
+      appControl.close();
+      appControl = undefined;
+      return undefined;
+    }
+    return appControl;
+  }
+
   return {
     getEndpoint,
+    verifiedAppLauncher: enablePrivate ? ownedLinuxAppLauncher(getOwnedAppChannel) : undefined,
+    localAppKernelEpoch() { return getOwnedAppChannel()?.getEpoch(); },
+    async sendOwnedAppActor(actorId: string, command: string, data: JsonValue) {
+      const channel = getOwnedAppChannel();
+      if (!channel || (await channel.request({ op: "send", actorId, command, data })).actorId !== actorId) {
+        throw new Error("Private App command not acknowledged.");
+      }
+    },
+    async pollOwnedAppActor(actorId: string, after: number) {
+      const result = await getOwnedAppChannel()?.request({ op: "poll", actorId, after });
+      if (!result?.page || result.actorId !== actorId || result.page.next < after) {
+        throw new Error("Private App events not available.");
+      }
+      return result.page;
+    },
+    inspectOwnedAppKernelControl,
     localSocketPath() {
       if (external()) throw new Error("Connect to a local Kernel first.");
       return process.env.DUYA_KERNEL_SOCKET?.trim() || join(root, "kernel.sock");

@@ -8,10 +8,12 @@ import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type KernelEndpoint, type Theme } from "../shared/ipc-contract";
+import { installedAppIpc, type OpenOwnedApp } from "./installed-app-ipc";
 import type { createKernelHost } from "./kernel-host";
 import { packagedHarnessBootstrap } from "./bundled-harnesses";
 import type { desktopRemoteMcp } from "./remote-mcp";
 import { runDesktopMenuAction } from "./menu-actions";
+import { desktopLocalHarnesses } from "./local-harness";
 import { desktopSkills } from "./skills";
 import { rendererUrl } from "./window";
 import { desktopCodingTitles } from "./coding-titles";
@@ -20,9 +22,12 @@ import { desktopCodingPermissions } from "./coding-permissions";
 import { desktopCodingGit, desktopCodingOpenFolder } from "./coding-session-git";
 import { desktopCoordinatorGit } from "./coordinator-thread-git";
 import coordinatorManifest from "@duya/agent-coordinator/duya-plugin.json";
+import dreamingManifest from "@duya/agent-dreaming/duya-plugin.json";
+import notebookManifest from "@duya/agent-notebook/duya-plugin.json";
+import liveManifest from "@duya/agent-live/duya-plugin.json";
 import codingManifest from "@duya/agent-coding/duya-plugin.json";
 
-export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>, services: ReturnType<typeof desktopPluginServices>): void {
+export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>, services: ReturnType<typeof desktopPluginServices>, openOwnedApp?: OpenOwnedApp): void {
   const handle = (channel: string, run: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const win = current();
@@ -32,10 +37,72 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
       return run(...args);
     });
   };
+  const ownedApps = installedAppIpc(openOwnedApp ?? (async id => {
+    if (!kernel.localAppKernelEpoch()) return null;
+    const issue = await harnesses.issueInstalledAppPolicy(id);
+    if (!issue) return null;
+    const { policy } = issue;
+    const { binding } = policy;
+    return {
+      binding,
+      readBinding: policy.readApprovedBinding,
+      async close() { await harnesses.revokeInstalledApp(id); },
+      adapter: {
+        async create() {
+          if (!await policy.consumeCreationAdmission()) throw new Error("No App Actor admission remains.");
+          return policy.createPinnedActor(binding);
+        },
+        async disposeUndelivered() { await harnesses.revokeInstalledApp(id); },
+        async send(actorId, command, data) {
+          if (!policy.commands.includes(command) || !await policy.authorizeActor(actorId, binding)) {
+            throw new Error("App command not authorized.");
+          }
+          await kernel.sendOwnedAppActor(actorId, command, data);
+        },
+        async poll(actorId, after) {
+          if (!await policy.authorizeActor(actorId, binding)) throw new Error("App Actor not authorized.");
+          const page = await kernel.pollOwnedAppActor(actorId, after);
+          return { next: page.next, events: page.events.filter(event => policy.events.includes(event.name)) };
+        },
+      },
+    };
+  }));
+  let appOwner: Electron.WebContents | undefined;
+  const appHandle = (channel: string, fn: (owner: Electron.WebFrameMain, ...args: unknown[]) => unknown) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      const win = current(), frame = event.senderFrame;
+      if (!win || event.sender !== win.webContents || !frame || frame !== win.webContents.mainFrame || frame.url !== rendererUrl) {
+        throw new Error("Installed Apps are limited to the Duya window");
+      }
+      if (appOwner !== event.sender) {
+        appOwner = event.sender;
+        const watched = appOwner;
+        const ended = () => { if (appOwner === watched) ownedApps.ownerChanged(undefined); };
+        watched.on("did-start-navigation", (_event, _url, inPlace, isMainFrame) => { if (isMainFrame && !inPlace) ended(); });
+        watched.once("destroyed", ended);
+      }
+      return fn(frame, ...args);
+    });
+  };
+  appHandle(ipc.installedAppOpen, (owner, id) => ownedApps.open(owner, id));
+  appHandle(ipc.installedAppOp, (owner, action, handle, session, arg, data) =>
+    ownedApps.invoke(owner, action, handle, session, arg, data));
   handle(ipc.protectedSession, input => {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid session request.");
     return services.createSession(input as CreateSessionInput);
   });
+  const harnesses = desktopLocalHarnesses(current, async () => {
+    if (process.platform === "win32") throw new Error("Local Harnesses require a supported local Kernel.");
+    const endpoint = await kernel.getEndpoint();
+    if (!endpoint.localConnectorHost) throw new Error("Connect to a verified local Kernel first.");
+    const socketPath = kernel.localSocketPath();
+    // Ordinary operations remain available without an owned App channel.
+    return { dataDir: kernel.localPluginDataDir(), socketPath, kernelEpoch: kernel.localAppKernelEpoch(), bundledPluginDirs: [],
+      reservedPluginIds: [codingManifest.id, coordinatorManifest.id, dreamingManifest.id, notebookManifest.id, liveManifest.id] };
+  }, kernel.verifiedAppLauncher);
+  handle(ipc.harnessList, () => harnesses.list());
+  handle(ipc.harnessInstall, () => harnesses.install());
+  handle(ipc.harnessMutate, (action, id) => harnesses.mutate(action, id));
   let marketplace: (MarketplacePort & MarketplaceSkillsPort) | undefined;
   const localMarketplace = () => {
     const dataDir = kernel.localPluginDataDir();
@@ -225,6 +292,8 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     await shell.openExternal(url.href);
   });
   handle(ipc.meta, () => ({ version: app.getVersion(), platform: process.platform, isDev: !app.isPackaged,
+    installedAppControl: kernel.verifiedAppLauncher && app.isPackaged && process.platform === "linux" &&
+      process.env.DUYA_INTERNAL_LINUX_APP_CONTROL === "1" ? true as const : undefined,
     localHarnessDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_HARNESSES === "1" && !process.env.DUYA_KERNEL_WS_URL,
     localMarketplace: !process.env.DUYA_KERNEL_WS_URL }));
   handle(ipc.menuAction, (action) => {

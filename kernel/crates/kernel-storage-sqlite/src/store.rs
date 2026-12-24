@@ -77,6 +77,8 @@ pub struct SqliteStorage {
     writer_handle: Option<JoinHandle<()>>,
     readers: Vec<Mutex<Connection>>,
     rr_cursor: AtomicUsize,
+    #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+    private_apps: std::sync::atomic::AtomicBool,
 }
 
 impl SqliteStorage {
@@ -121,6 +123,8 @@ impl SqliteStorage {
             writer_handle: Some(handle),
             readers,
             rr_cursor: AtomicUsize::new(0),
+            #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+            private_apps: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -331,6 +335,18 @@ impl KernelStorage for SqliteStorage {
     }
 
     fn claim_lease(&self, params: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError> {
+        #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+        if self.private_apps.load(Ordering::Acquire) {
+            return self.exec_write(move |c| run_isolated(c, |c| {
+                if let Some(actor) = tx::get_actor(c, &params.actor_id)?
+                    && let duya_protocol::HarnessSpec::Template { name } = actor.harness_spec
+                    && name.starts_with("duya.app.pinned.v1:")
+                {
+                    private_apps::check(c, &params.actor_id, &name, params.now_ms)?;
+                }
+                tx::claim_lease(c, params)
+            }));
+        }
         self.exec_write(move |c| run_isolated(c, |c| tx::claim_lease(c, params)))
     }
 
@@ -671,3 +687,11 @@ impl KernelStorage for SqliteStorage {
         self.exec_read(|c| tx::find_expired_lease_actors(c, now_ms))
     }
 }
+
+#[cfg(test)]
+#[path = "receipt_lease_conformance.rs"]
+mod receipt_lease_conformance;
+
+#[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+#[path = "private_apps.rs"]
+mod private_apps;

@@ -1,4 +1,5 @@
 import { app, type BrowserWindow } from "electron";
+import { readFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { registerHostIpc } from "./ipc";
 import { createKernelHost } from "./kernel-host";
@@ -18,7 +19,20 @@ const kernelBinaryName = process.platform === "win32" ? "duya-kerneld.exe" : "du
 const binary = process.env.DUYA_KERNEL_BIN?.trim() || (app.isPackaged
   ? join(process.resourcesPath, "bin", kernelBinaryName)
   : join(__dirname, "../../../kernel/target/debug", kernelBinaryName));
-const kernel = createKernelHost(binary);
+function privateAppOptIn() {
+  if (process.platform !== "linux" || !app.isPackaged || process.env.DUYA_KERNEL_BIN?.trim() ||
+      process.env.DUYA_INTERNAL_LINUX_APP_CONTROL !== "1") return undefined;
+  try {
+    const location = join(process.resourcesPath, "bin", "kernel-candidate.json");
+    const metadata = lstatSync(location);
+    if (!metadata.isFile() || metadata.size > 16_384) return undefined;
+    const pin = JSON.parse(readFileSync(location, "utf8"));
+    if (pin.schema !== 1 || pin.platform !== "linux" || pin.arch !== process.arch ||
+        pin.file !== kernelBinaryName || typeof pin.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(pin.sha256)) return undefined;
+    return { expectedExecutableSha256: pin.sha256, privateLinuxAppControl: true as const };
+  } catch { return undefined; }
+}
+const kernel = createKernelHost(binary, privateAppOptIn());
 const remoteMcp = desktopRemoteMcp(kernel);
 const services = desktopPluginServices(kernel);
 let window: BrowserWindow | undefined;

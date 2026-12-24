@@ -33,4 +33,9 @@ git2 = { version = "0.20.4", default-features = false, features = ["vendored-lib
 libc = "0.2"
 
 [dev-dependencies]
+rusqlite.workspace = true
 tempfile.workspace = true
+kernel-storage-sqlite.workspace = true
+
+[features]
+linux-app-admission = []

@@ -4,6 +4,8 @@
 
 #[cfg(unix)]
 mod environment_worker;
+#[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+mod private_app_control;
 #[cfg(unix)]
 mod execution_config;
 
@@ -76,6 +78,9 @@ enum Command {
         /// Read the protected WebSocket token from stdin instead of inheritable environment.
         #[arg(long, requires = "ws_listen")]
         ws_token_stdin: bool,
+        #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+        #[arg(long, hide = true)]
+        internal_app_control: bool,
         /// OS sandbox mode for legacy (non-Environment) `/process` actors (`enforce` | `best-effort` | `disabled`).
         #[arg(long, value_enum, default_value_t = SandboxArg::BestEffort)]
         sandbox: SandboxArg,
@@ -136,6 +141,8 @@ async fn main() {
             socket,
             ws_listen,
             ws_token_stdin,
+            #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+            internal_app_control,
             sandbox,
             allow_sandbox_bypass,
             durability,
@@ -149,6 +156,11 @@ async fn main() {
                 .with_writer(std::io::stderr)
                 .init();
 
+            #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+            let app_control = internal_app_control.then(|| private_app_control::inherited().unwrap_or_else(|_| {
+                eprintln!("private App control unavailable");
+                std::process::exit(1);
+            }));
             let socket_path = socket.unwrap_or_else(|| data_dir.join("kernel.sock"));
             let _instance = lock_data_dir(&data_dir).unwrap_or_else(|error| {
                 eprintln!("Kernel data directory is occupied or cannot be locked: {error}");
@@ -205,6 +217,14 @@ async fn main() {
                     eprintln!("{error}");
                     std::process::exit(1);
                 });
+            #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+            let app_task_storage = if app_control.is_some() {
+                if allow_sandbox_bypass || storage.enable_private_apps().is_err() {
+                    eprintln!("private App control cannot enforce policy");
+                    std::process::exit(1);
+                }
+                Some(Arc::clone(&storage))
+            } else { None };
             let host = KernelHost::new(host_cfg, storage, Arc::clone(&drivers));
 
             let shutdown = CancellationToken::new();
@@ -232,6 +252,19 @@ async fn main() {
                 std::env::var("DUYA_KERNEL_WS_TOKEN").ok()
             };
             let (uds_ready, wait_for_uds) = tokio::sync::oneshot::channel();
+            #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+            let wait_for_uds = if let (Some(control),Some(app_storage))=(app_control,app_task_storage) {
+                let h=Arc::clone(&host);
+                let root=data_dir.canonicalize().unwrap_or_else(|_| std::process::exit(1));
+                let (relay,reply)=tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    if wait_for_uds.await.is_ok() {
+                        let _=relay.send(());
+                        private_app_control::serve(control,root,h,app_storage).await;
+                    }
+                });
+                reply
+            } else {wait_for_uds};
             let ws_task = ws_listen.map(|addr| {
                 let h = Arc::clone(&host);
                 let sd = shutdown.clone();

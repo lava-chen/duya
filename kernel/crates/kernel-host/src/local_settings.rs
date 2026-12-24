@@ -620,7 +620,10 @@ impl LocalSettings {
                 .canonicalize()
                 .map_err(|_| invalid("Invalid plug-in directory"))?;
             let mut entry_bytes = MAX_UI_ENTRY_BYTES;
-            let html = plugin_ui_file(&root, entry, &mut entry_bytes)?;
+            // Match the installed App verifier's single leading "./" alias.
+            // Leave the manifest spelling and all other asset paths untouched.
+            let entry_path = entry.strip_prefix("./").unwrap_or(entry);
+            let html = plugin_ui_file(&root, entry_path, &mut entry_bytes)?;
             let ui = &manifest["contributes"]["ui"];
             let mut assets = serde_json::Map::new();
             let mut remaining = MAX_UI_ASSETS_BYTES;
@@ -994,6 +997,37 @@ mod plugin_icon_tests {
         assert_eq!(settings.dispatch("config.mcp.list", json!({})).unwrap(), json!([
             {"id": "local", "enabled": false}, {"id": "remote", "enabled": true}
         ]));
+    }
+
+    #[test]
+    fn sandbox_ui_main_entry_accepts_a_single_legacy_dot_prefix_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins").join("fixture");
+        fs::create_dir_all(&root).unwrap();
+        let html = "\u{feff}<p>已安装</p>\r\n";
+        fs::write(root.join("index.html"), html).unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("nested/index.html"), html).unwrap();
+        fs::write(dir.path().join("plugins/index.html"), html).unwrap();
+        fs::write(dir.path().join("plugins/outside.html"), "<p>out of scope</p>").unwrap();
+        fs::write(dir.path().join("outside.html"), "<p>out of scope</p>").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside.html"), root.join("escape.html")).unwrap();
+        let settings = LocalSettings::new(String::new(), dir.path().to_path_buf());
+        let open = |entry: &str| {
+            fs::write(root.join("duya-plugin.json"), json!({
+                "id":"fixture","contributes":{"ui":{"entry":entry,"targets":["desktop"]}}
+            }).to_string()).unwrap();
+            settings.dispatch("config.plugins.open", json!({"id":"fixture","target":"desktop"}))
+        };
+        for entry in ["index.html", "./index.html"] {
+            let opened = open(entry).unwrap();
+            assert_eq!(opened["entry"], entry);
+            assert_eq!(opened["html"].as_str().unwrap().as_bytes(), html.as_bytes());
+        }
+        for entry in ["", "./", "././index.html", "nested/./index.html", ".//index.html", "./../index.html",
+            "../outside.html", "/index.html", "./escape.html"] {
+            assert!(open(entry).is_err(), "{entry:?}");
+        }
     }
 
     #[test]

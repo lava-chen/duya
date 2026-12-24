@@ -1,6 +1,8 @@
 //! Tokio runtime host: scheduler, process supervisor, active actor registry,
 //! multiplexed UDS NDJSON server, and gap-free lineage watch broadcaster.
 
+#[cfg(target_os = "linux")]
+mod verified_bundle;
 mod harness_sandbox;
 pub mod host;
 mod inference_reverse;
