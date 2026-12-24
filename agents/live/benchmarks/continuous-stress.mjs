@@ -1,7 +1,7 @@
 // Local scheduler timing only. No provider, input authority, screen or microphone.
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { ContinuousPrediction } from "../../agents/live/dist/engine/continuous.js";
+import { ContinuousPrediction } from "../dist/engine/continuous.js";
 
 const measurements = [];
 const frame = (revision) => ({ revision, jpeg: new Uint8Array([revision % 256]) });

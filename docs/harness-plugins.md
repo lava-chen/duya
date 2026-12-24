@@ -22,7 +22,7 @@ npm run -w @duya/cli package -- --without-harnesses --output /tmp/duya-no-harnes
 node scripts/build-harness-artifact.mjs agents/coding /tmp/harness-artifacts/coding
 node scripts/build-harness-artifact.mjs agents/coordinator /tmp/harness-artifacts/coordinator
 node scripts/build-harness-artifact.mjs agents/notebook /tmp/harness-artifacts/notebook
-node scripts/build-harness-artifact.mjs examples/harness-echo /tmp/harness-artifacts/echo
+node scripts/build-harness-artifact.mjs docs/examples/harness-echo /tmp/harness-artifacts/echo
 
 duya plugin install-local /tmp/harness-artifacts/coding --trust
 duya plugin disable builtin:duya-coding

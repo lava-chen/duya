@@ -57,7 +57,7 @@ try {
   }));
   await fs.writeFile(path.join(data, "plugins/notes/index.html"), "<h1>Sandbox note</h1>");
   if (workbenchDemo) {
-    await fs.cp(new URL("../../../examples/workbench-ui-plugin/", import.meta.url),
+    await fs.cp(new URL("../../../docs/examples/workbench-ui-plugin/", import.meta.url),
       path.join(data, "plugins", "workbench-demo"), { recursive: true });
   }
   if (pptSmoke) {

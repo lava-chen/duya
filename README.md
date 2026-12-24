@@ -77,7 +77,7 @@ Local-first means the daemon and application state run locally; it does not mean
 | A Python Harness | `python -m pip install duya-sdk==0.1.0` |
 | A Rust consumer of the wire protocol | `cargo add duya-protocol@0.1.0` |
 
-The Python import is `from duya_harness_sdk import connect_harness`. The Rust crate is a protocol library, not a Kernel executable. Use the [standalone examples](examples/README.md) or the [developer guide](docs/developing.md); the built-in Coding Agent under `agents/coding` is a fuller workspace example.
+The Python import is `from duya_harness_sdk import connect_harness`. The Rust crate is a protocol library, not a Kernel executable. Use the [standalone examples](docs/examples/README.md) or the [developer guide](docs/developing.md); the built-in Coding Agent under `agents/coding` is a fuller workspace example.
 
 For a lower-level harness, the Kernel ABI includes `hello`, `bootstrap`, `receive`, `poll_steer`, `invoke`, `commit`, `park`, `spawn`, and `send`. The normative request and response shapes are in [the protocol specification](kernel/docs/spec.md).
 

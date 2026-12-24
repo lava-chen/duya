@@ -5,12 +5,12 @@ Choose the SDK by what your process owns. A Harness runs inside a Kernel-managed
 | Goal | Start with | Source example |
 | --- | --- | --- |
 | Write a TypeScript Harness | [Harness SDK](../sdk/typescript/packages/harness-sdk/README.md) | [Minimal TypeScript harness](../kernel/examples/pi-minimal-ts/index.mjs) |
-| Write a Python Harness | [Python package](../sdk/python/pyproject.toml) | [Planner loop](../examples/planner-loop-py/main.py) |
+| Write a Python Harness | [Python package](../sdk/python/pyproject.toml) | [Planner loop](examples/planner-loop-py/main.py) |
 | Build a client that observes actors and handles approvals | [Client SDK](../sdk/typescript/packages/client-sdk/README.md) | [Actor tree observer tests](../sdk/typescript/packages/client-sdk/test/tree.test.mjs) |
-| Implement a model-capability provider | [Protocol specification](../kernel/docs/spec.md) | [TypeScript model provider](../examples/model-provider-ts/server.mjs) |
+| Implement a model-capability provider | [Protocol specification](../kernel/docs/spec.md) | [TypeScript model provider](examples/model-provider-ts/server.mjs) |
 | Ship a Coding-style Agent with UI/TUI contributions | [Repository architecture](architecture.md) | [Coding plugin manifest](../agents/coding/duya-plugin.json) |
 
-For standalone examples and registry install commands, see the [examples guide](../examples/README.md).
+For standalone examples and registry install commands, see the [examples guide](examples/README.md).
 
 ## Durable Harness loop
 

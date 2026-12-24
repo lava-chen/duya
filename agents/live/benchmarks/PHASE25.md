@@ -77,10 +77,10 @@ spawn-to-hit and misses, not provider input latency.
 ## Report existing telemetry and benchmark outputs
 
 ```sh
-node --test benchmarks/live/phase25-report.test.mjs
-node benchmarks/live/phase25-report.mjs browser /path/B5.json /path/B1.json
-node benchmarks/live/phase25-report.mjs telemetry /path/telemetry.jsonl SESSION_ID
-node benchmarks/live/phase25-report.mjs receipts /path/receipts.jsonl
+node --test agents/live/benchmarks/phase25-report.test.mjs
+node agents/live/benchmarks/phase25-report.mjs browser /path/B5.json /path/B1.json
+node agents/live/benchmarks/phase25-report.mjs telemetry /path/telemetry.jsonl SESSION_ID
+node agents/live/benchmarks/phase25-report.mjs receipts /path/receipts.jsonl
 ```
 
 Receipt JSONL is an evaluator-owned export, one unique probe per line:

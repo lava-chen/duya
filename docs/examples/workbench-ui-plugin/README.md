@@ -17,7 +17,7 @@ Copy `duya-plugin.json` and `index.html` into a new directory under `plugins/` i
 ```sh
 export DUYA_DATA_ROOT="$(mktemp -d)"
 mkdir -p "$DUYA_DATA_ROOT/plugins/workbench-demo"
-cp examples/workbench-ui-plugin/{duya-plugin.json,index.html} "$DUYA_DATA_ROOT/plugins/workbench-demo/"
+cp docs/examples/workbench-ui-plugin/{duya-plugin.json,index.html} "$DUYA_DATA_ROOT/plugins/workbench-demo/"
 npm run -w @duya/desktop dev
 ```
 

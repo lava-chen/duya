@@ -41,7 +41,7 @@ it.skipIf(!available)("uses a real Kernel and an independent Harness to route sc
     stores[1]!.setRule("build.rule", "beta-secret");
     await host.reconcileInfrastructure!(["builtin:duya-dreaming"]);
 
-    const built = await build({ entryPoints: ["examples/memory-harness/harness.mjs"],
+    const built = await build({ entryPoints: ["docs/examples/memory-harness/harness.mjs"],
       bundle: true, platform: "node", target: "node22", format: "esm", minify: true, write: false });
     const requested = scopes.map((scope, i) => ({
       bindingId: i ? "beta" : "alpha", scope, scopeId: i ? "beta" : "alpha", store: stores[i]!,

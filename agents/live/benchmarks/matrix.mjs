@@ -1,10 +1,10 @@
 // Synthetic scenes only. No desktop provider or OS input is available in this runner.
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { ContinuousPrediction } from "../../agents/live/dist/engine/continuous.js";
-import { runDexterSmoke, wireSocket } from "../../packages/ai/src/testing/dexter/real-smoke.mjs";
-import { decodeDexterReply } from "../../packages/ai/dist/providers/dexter/protocol.js";
-import { DexterPredictionEpisode } from "../../packages/ai/dist/providers/dexter/session.js";
+import { ContinuousPrediction } from "../dist/engine/continuous.js";
+import { runDexterSmoke, wireSocket } from "../../../packages/ai/src/testing/dexter/real-smoke.mjs";
+import { decodeDexterReply } from "../../../packages/ai/dist/providers/dexter/protocol.js";
+import { DexterPredictionEpisode } from "../../../packages/ai/dist/providers/dexter/session.js";
 
 const [mode = "fixture", ...paths] = process.argv.slice(2);
 if (!["fixture", "dexter", "cloud", "all"].includes(mode))
@@ -29,7 +29,7 @@ const scenes = order.map((side, i) => {
 const prompt =
   "Locate the field named Search projects in this image. Return only LEFT, RIGHT or ABSENT if missing.";
 async function cloud(lane) {
-  const { openLunaText } = await import("../../apps/desktop/live/luna-text.cjs");
+  const { openLunaText } = await import("../../../apps/desktop/live/luna-text.cjs");
   const { ModelRuntime } = await import("@duya/ai");
   const account = {
     meta: { accountId: "live", providerId: "google", label: "Live", authType: "api_key", status: "ready" },

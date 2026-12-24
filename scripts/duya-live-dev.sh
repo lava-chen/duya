@@ -62,7 +62,7 @@ preflight_check() {
     else
       echo "  [WARN] GNOME overlay extension not installed. Install with:"
       echo "         mkdir -p ~/.local/share/gnome-shell/extensions"
-      echo "         ln -sfn \"${REPO_ROOT}/extensions/gnome-duya-overlay\" ~/.local/share/gnome-shell/extensions/duya-live-overlay@duya.dev"
+      echo "         ln -sfn \"${REPO_ROOT}/agents/live/extensions/gnome-duya-overlay\" ~/.local/share/gnome-shell/extensions/duya-live-overlay@duya.dev"
       echo "         (Log out and log back in once on Wayland, then: gnome-extensions enable duya-live-overlay@duya.dev)"
     fi
   fi

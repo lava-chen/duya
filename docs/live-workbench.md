@@ -41,7 +41,7 @@
 npm run electron:build
 npm run typecheck
 npm run architecture:check
-node --test scripts/realtime-desktop/bridge.test.cjs benchmarks/live/phase25-report.test.mjs
+node --test scripts/realtime-desktop/bridge.test.cjs agents/live/benchmarks/phase25-report.test.mjs
 npx vitest run agents/live/src packages/ai/src/testing/providers/realtime-{gemini,openai}.test.ts packages/client/src/host/{model-inference-realtime,desktop-provider}.test.ts
 npm run kernel:build
 node kernel/scripts/run-live-runtime-e2e.mjs
@@ -53,9 +53,9 @@ xvfb-run -a node scripts/realtime-desktop/observe-smoke.cjs
 cargo test --manifest-path agents/live/native/desktop-provider/Cargo.toml
 cargo test --manifest-path agents/live/native/desktop-provider/Cargo.toml --test kernel_panel -- --ignored
 agents/live/native/desktop-provider/tests/run-kernel-input.sh
-node benchmarks/live/matrix.mjs fixture
-node --test benchmarks/live/matrix-transport.test.mjs
-node benchmarks/live/continuous-stress.mjs
+node agents/live/benchmarks/matrix.mjs fixture
+node --test agents/live/benchmarks/matrix-transport.test.mjs
+node agents/live/benchmarks/continuous-stress.mjs
 ```
 
 `adapter-smoke.cjs` 启动已构建的 Desktop 和临时配置目录，通过真实菜单进入 Hybrid。模拟窗口选择器、麦克风设备、Gemini WebSocket 和 Luna HTTP 流，使用真实 ModelRuntime 与供应商适配器。验证窗口帧、音频、文字、工具回复、打断、静音及断线停止。它不测外部认证、收费、云端工具调用质量或设备音质。
@@ -72,7 +72,7 @@ A 为 Generation，B 为 Generation 与 Motor，C 为 Realtime，D 并发请求 
 
 ```sh
 d="$HOME/.cache/duya-live/dexter-d0599e34"
-node benchmarks/live/matrix.mjs dexter "$d/source" "$d/source/src/server/.venv/bin/python" "$d/model"
+node agents/live/benchmarks/matrix.mjs dexter "$d/source" "$d/source/src/server/.venv/bin/python" "$d/model"
 ```
 
 2026-12-17 本地验证中，四组模拟路线均完成 6 个场景，每组 4 个目标通过、2 个目标缺失时拒绝。压力测试没有迟到的结果进入几何验证。真实 Dexter 运行因可用内存低于已有的 10240 MiB 门槛未启动，复查时显存也低于 8192 MiB 门槛。单独的 Desktop 检查脚本 `apps/desktop/scripts/check-shell.mjs` 的文件清单仍为 10 项，当前 HEAD 已有 20 项，因此该检查失败。

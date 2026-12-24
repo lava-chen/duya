@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_arguments)]
 
-//! Session-bus D-Bus bridge to `extensions/gnome-duya-overlay`.
+//! Session-bus D-Bus bridge to `agents/live/extensions/gnome-duya-overlay`.
 
 use std::sync::Arc;
 
