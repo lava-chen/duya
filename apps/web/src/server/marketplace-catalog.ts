@@ -2,58 +2,40 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MarketplaceCatalogSchema, MarketplacePluginIdSchema, MarketplaceVersionSchema, MAX_MARKETPLACE_INDEX } from "@duya/plugin";
-import { createMarketplaceService, OFFICIAL_MARKETPLACE_URL } from "@duya/plugin/node";
+import { createMarketplaceService, loadOfficialMarketplaceCatalog, OFFICIAL_MARKETPLACE_URL } from "@duya/plugin/node";
 import { MARKETPLACE_CATALOG_PATH, MARKETPLACE_SKILLS_PATH } from "../catalog-path.js";
 
 /** Request input never selects a source. The local file is an operator-only test override. */
 async function readCatalog(file?: string) {
-  if (file) {
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const stat = await handle.stat();
-      if (!stat.isFile() || stat.size > MAX_MARKETPLACE_INDEX) throw new Error("Invalid catalog file");
-      const buffer = Buffer.alloc(stat.size + 1);
-      let used = 0;
-      while (used < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, used, buffer.length - used);
-        if (!bytesRead) break;
-        used += bytesRead;
-      }
-      if (used !== stat.size) throw new Error("The catalog file changed during read");
-      return buffer.subarray(0, used);
-    } finally { await handle.close(); }
+  if (!file) {
+    // Shared with the in-app service: v4 -> v3 -> v2 -> v1 on 404 only,
+    // legacy browse-only catalog if every version 404s. Other failures
+    // throw, so the handler answers 503 and the next request retries.
+    return loadOfficialMarketplaceCatalog();
   }
-
-  const options = { redirect: "error", signal: AbortSignal.timeout(10_000) } as const;
-  let response = await fetch(OFFICIAL_MARKETPLACE_URL, options);
-  if (response.status === 404) {
-    await response.body?.cancel();
-    response = await fetch(new URL("marketplace-v1.json", OFFICIAL_MARKETPLACE_URL), options);
-  }
-  const length = response.headers.get("content-length");
-  if (!response.ok || !response.body || (length && Number(length) > MAX_MARKETPLACE_INDEX)) {
-    await response.body?.cancel();
-    throw new Error("Catalog unavailable");
-  }
-  const reader = response.body.getReader();
-  let total = 0;
-  const chunks: Uint8Array[] = [];
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_MARKETPLACE_INDEX) throw new Error("The catalog exceeds its size limit");
-      chunks.push(value);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_MARKETPLACE_INDEX) throw new Error("Invalid catalog file");
+    const buffer = Buffer.alloc(stat.size + 1);
+    let used = 0;
+    while (used < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, used, buffer.length - used);
+      if (!bytesRead) break;
+      used += bytesRead;
     }
-  } finally { await reader.cancel(); }
-  return Buffer.concat(chunks, total);
+    if (used !== stat.size) throw new Error("The catalog file changed during read");
+    return MarketplaceCatalogSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used))));
+  } finally { await handle.close(); }
 }
 
 export function createMarketplaceCatalogHandler(file = process.env.DUYA_MARKETPLACE_CATALOG_FILE?.trim()) {
   let pending: Promise<Buffer> | undefined;
   // Only preview methods are exposed here; the installation service is never invoked by Web.
-  const preview = createMarketplaceService({ dataDir: process.cwd(), ...(file ? { catalogFile: file } : {}), catalogUrl: OFFICIAL_MARKETPLACE_URL });
+  // Pin the preview service to the official v4 index (with the service's
+  // own 404 fallback chain) so Web previews match the in-app catalog.
+  const preview = createMarketplaceService({ dataDir: process.cwd(), ...(file ? { catalogFile: file } : {}),
+    catalogUrl: new URL("marketplace-v4.json", OFFICIAL_MARKETPLACE_URL).href });
   const previews = new Map<string, Promise<Buffer>>();
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const skills = request.url?.split("?", 1)[0] === MARKETPLACE_SKILLS_PATH;
@@ -98,10 +80,8 @@ export function createMarketplaceCatalogHandler(file = process.env.DUYA_MARKETPL
         response.end(request.method === "GET" ? bytes : undefined);
         return true;
       }
-      pending ??= readCatalog(file).then(bytes => {
-        const data = MarketplaceCatalogSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
-        return Buffer.from(JSON.stringify(data));
-      }).finally(() => { pending = undefined; });
+      pending ??= readCatalog(file).then(data => Buffer.from(JSON.stringify(data)))
+        .finally(() => { pending = undefined; });
       const bytes = await pending;
       response.writeHead(200, {
         "Cache-Control": "no-store",
@@ -118,3 +98,4 @@ export function createMarketplaceCatalogHandler(file = process.env.DUYA_MARKETPL
     return true;
   };
 }
+

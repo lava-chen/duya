@@ -67,23 +67,22 @@ function MarketplaceSkills({ port, item, zh }: { port: MarketplacePort; item: Ma
   if (supported && page?.total === 0) return null;
   const remaining = page ? Math.max(0, page.total - page.items.length) : 0;
   return <div className="duya-market-skill-list">
-    {page?.items.length ? <PluginHubGroup title={t("Skills", "技能")} count={page.total}>
+    {supported && !loading && failed ? <>
+      <p role="alert">{t("Preview could not be verified.", "暂无法验证预览。")}</p>
+      <Button onClick={() => { setLoading(true); setRetry(value => value + 1); }}>{t("Retry preview", "重试预览")}</Button>
+    </> : page?.items.length ? <PluginHubGroup title={t("Skills", "技能")} count={page.total}>
       {page.items.map(skill => <SkillRow key={skill.key} skill={skill} t={t} openDetails={() => setSelection(skill)} />)}
     </PluginHubGroup> : <SettingsSection title={t("Skills", "技能")}>
       {!supported && <p className="duya-settings-description">{t("Skill previews are unavailable for this release.", "此版本暂不支持技能预览。")}</p>}
     </SettingsSection>}
     {supported && loading && <p role="status">{t("Loading skills…", "正在读取技能…")}</p>}
-    {supported && !loading && failed && <>
-      <p role="alert">{t("Could not load the skills in this release.", "无法加载此版本的技能列表。")}</p>
-      <Button onClick={() => { setLoading(true); setRetry(value => value + 1); }}>{t("Retry", "重试")}</Button>
-    </>}
     {supported && !loading && !failed && remaining > 0 && <Button className="duya-hub-more"
       onClick={() => { setLoading(true); setOffset(page!.items.length); }}>
       {t(`Show more (${remaining})`, `查看更多（还剩 ${remaining} 项）`)}</Button>}
     {selection && supported && <SkillDetails key={selection.key} skill={{
       name: selection.name, description: selection.description,
       controls: { readMarkdown: () => port.readSkill!(id, version, selection.key) },
-    }} t={t} close={() => setSelection(undefined)} error={undefined} busy={false} run={action => { void action(); }}
+    }} t={t} preview close={() => setSelection(undefined)} error={undefined} busy={false} run={action => { void action(); }}
       changeEnabled={() => {}} onUninstall={() => {}} />}
   </div>;
 }
@@ -176,7 +175,9 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
   const needsMigration = (item: MarketplaceListing) => item.kind === "legacy" || item.availability === "migration-required";
   const statusLabel = (item: MarketplaceListing) => installed(item) ? t("Installed", "已安装")
     : needsMigration(item) ? t("Migration required", "待迁移")
-      : versionConflict(item) ? t("Different version installed", "已安装其他版本") : connectorUpgrade(item) ? t("Update available", "可更新") : t("Available", "可安装");
+      : versionConflict(item) ? t("Different version installed", "已安装其他版本")
+        : !canInstall ? t("Browse only", "可浏览")
+          : connectorUpgrade(item) ? t("Update available", "可更新") : t("Available", "可安装");
   const kindLabel = (item: MarketplaceListing) => item.kind === "skill-pack" ? t("Skill pack", "技能包")
     : item.kind === "sandbox-view" ? t("Sandboxed view", "沙盒界面") : item.kind === "connector" ? t("Connector", "连接器") : t("Legacy plug-in", "旧格式插件");
 
@@ -271,7 +272,7 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
           <h2 id={titleId} ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
           <p>{t(`By ${detail.publisher}`, `由 ${detail.publisher} 发布`)}{detail.description && <> · {detail.description}</>}</p>
         </div>
-        {!needsMigration(detail) && <Button className="duya-hub-primary"
+        {!needsMigration(detail) && (canInstall || installed(detail) || versionConflict(detail)) && <Button className="duya-hub-primary"
           disabled={!current || pending || !canInstall || installed(detail) || versionConflict(detail)}
           onClick={() => {
             if (app && remoteMcp && !detail.canUpdateConnector) setInstallConnector(detailKey);
