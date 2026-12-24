@@ -192,6 +192,15 @@ export const PluginDependencySchema = z.object({
 });
 export type PluginDependency = z.infer<typeof PluginDependencySchema>;
 
+const AppWireName = z.string().min(1).max(64).regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/);
+const AppWireNames = z.array(AppWireName).min(1).max(32)
+  .refine(values => new Set(values).size === values.length, "App operations must be unique");
+export const PluginAppContributionSchema = z.object({
+  protocol: z.literal("duya.app/v1"),
+  commands: AppWireNames,
+  events: AppWireNames,
+}).strict();
+
 export const PluginManifestSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().min(1),
@@ -208,6 +217,8 @@ export const PluginManifestSchema = z.object({
     .object({
       themes: z.array(PluginThemeContributionSchema).optional(),
       tui: PluginTuiContributionSchema.optional(),
+      // Legacy plug-ins may carry unrelated metadata here; only App Host admission parses it.
+      app: z.unknown().optional(),
       ui: PluginUiContributionSchema.optional(),
       providers: z.array(PluginProviderContributionSchema).optional(),
       // Old catalogs use an ID reference; verified modern packages provide public metadata.

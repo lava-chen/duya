@@ -1,3 +1,4 @@
+import { resolveHostLocalHarnesses } from "@duya/client/host";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -15,7 +16,6 @@ import {
 import {
   collectAgentCommands,
   loadAgentClientModules,
-  resolveLocalHarnesses,
   type AgentClientModule,
 } from "@duya/plugin/node";
 import type { TuiAgentClientAction } from "./tui/extensions/types.js";
@@ -116,7 +116,7 @@ export async function resolveCliDistribution(
 ): Promise<CliDistributionContext> {
   const bundledPluginDirs = resolveBundledPluginDirs();
   const { plugins, agents: resolved, workers, defaultHarnessName, resolution: contractResolution, diagnostics } =
-    resolveLocalHarnesses({
+    resolveHostLocalHarnesses({
       ...options,
       bundledPluginDirs,
       defaultHarness: (pkg as CliDistributionManifest).duya?.defaultHarness,
@@ -196,7 +196,7 @@ export { formatContractDiagnostic };
 /** Fail closed when plugin preferences cannot be read during automatic work. */
 export function dreamingPluginActive(dataDir: string, cwd: string): boolean {
   try {
-    const { diagnostics, resolution } = resolveLocalHarnesses({ dataDir, cwd, bundledPluginDirs: resolveBundledPluginDirs() });
+    const { diagnostics, resolution } = resolveHostLocalHarnesses({ dataDir, cwd, bundledPluginDirs: resolveBundledPluginDirs() });
     return !diagnostics.some(diagnostic => diagnostic.code === "INVALID_PLUGIN_CONFIG") &&
       resolution.plan.activePluginIds.includes("builtin:duya-dreaming");
   } catch {

@@ -1,3 +1,4 @@
+import { LocalHarnessManager, type LocalHarnessPort } from "./local-harness-manager";
 import { HarnessMemorySettings } from "./harness-memory-settings";
 import type { RemoteMcpPort } from "./mcp-connection-port";
 import "@duya/ui/styles.css";
@@ -10,6 +11,7 @@ import { PluginHub, type SkillReference, isLaunchablePlugin as isLaunchable } fr
 import { resolveWorkbenchExtensions, useWorkbenchExtensions } from "./workbench-extensions";
 import { workspaceSkillInventory } from "./workspace-skills";
 import { Settings, settingsSections, type SettingsSection } from "./settings";
+import type { InstalledAppPort } from "./sandbox/installed-app-port";
 import { SandboxPluginFrame, type SandboxSessionAdapter } from "./sandbox/frame";
 import { createSessionHost } from "./session-host";
 import { RawSessionView } from "./raw-session-view";
@@ -91,9 +93,10 @@ type LocalSkillManager = {
   uninstallPersonal?(id: string): Promise<void>;
 };
 
-export function ProductHost({ connect, bridge, modelCatalog, skillManager, remoteMcp, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, protectedSession, pluginService, target }: {
+export function ProductHost({ connect, bridge, modelCatalog, skillManager, remoteMcp, localHarnesses, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, installedApps, marketplace, marketplaceSkillMounts, protectedSession, pluginService, target }: {
   connect: ConnectHost; bridge: HostBridge; remoteMcp?: RemoteMcpPort; skillManager?: LocalSkillManager; modelCatalog?: LocalModelCatalog; bundledPlugins?: readonly BundledUiPlugin[];
-  sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort;
+  installedApps?: InstalledAppPort;
+  sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort; localHarnesses?: LocalHarnessPort;
   marketplaceSkillMounts?: Parameters<typeof createSessionHost>[1]; protectedSession?: Parameters<typeof createSessionHost>[3];
   pluginService?: (id: string, operation: string, payload?: unknown) => Promise<unknown>; target: "desktop" | "web";
 }) {
@@ -422,6 +425,9 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       </ShellBanner>}
       {settingsOpen && settingsSection === "plugins" && <>
         <PluginHub initialCategory={needsHarness && pluginInitialCategory==="plugins" ? "harnesses" : pluginInitialCategory} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
+          localHarnessManager={target === "desktop" && localHarnesses && connection && !request.external &&
+            connection.canManageLocalConnectors === true ? <LocalHarnessManager port={localHarnesses} zh={zh}
+              onChanged={() => setRefreshPlugins(value => value + 1)} /> : undefined}
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
           remoteMcpNeedsConnection={target === "desktop" && Boolean(remoteMcp) && !request.external && !connection}
@@ -456,7 +462,7 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       {pluginId && <PluginViewport id={pluginId} hidden={settingsOpen}>
       {agentHost && <PluginBoundary key={pluginId} message={t("The plug-in view failed to load.", "插件界面加载失败。")}>
         <Suspense fallback={<p>{t("Loading plug-in…", "正在加载插件…")}</p>}>{active?.View ? <active.View host={agentHost} /> : sandbox && connection && <SandboxPluginFrame view={sandbox} kernel={connection.kernel}
-          endpoint={connection.address} adapter={Object.hasOwn(sandboxSessions, pluginId) ? sandboxSessions[pluginId] : undefined} />}</Suspense>
+          endpoint={connection.address} installedApps={target === "desktop" && !request.external && connection.mode === "embedded" && sandbox.scopes?.includes("session:own") && !Object.hasOwn(sandboxSessions, pluginId) ? installedApps : undefined} adapter={Object.hasOwn(sandboxSessions, pluginId) ? sandboxSessions[pluginId] : undefined} />}</Suspense>
       </PluginBoundary>}
       {failedView === pluginId && <ShellBanner role="alert">{t("The plug-in view failed to load.", "插件界面加载失败。")}</ShellBanner>}
       {failedView !== pluginId && (!agentHost || (!active && !sandbox)) &&

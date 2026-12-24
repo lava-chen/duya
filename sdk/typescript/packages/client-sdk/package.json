@@ -24,7 +24,9 @@
     "tree.mjs",
     "ws.mjs",
     "ws.d.ts",
-    "README.md"
+    "README.md",
+    "app.mjs",
+    "app.d.ts"
   ],
   "exports": {
     ".": {
@@ -34,6 +36,10 @@
     "./ws": {
       "types": "./ws.d.ts",
       "import": "./ws.mjs"
+    },
+    "./app": {
+      "types": "./app.d.ts",
+      "import": "./app.mjs"
     }
   },
   "dependencies": {

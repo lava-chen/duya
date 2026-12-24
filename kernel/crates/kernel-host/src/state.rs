@@ -58,6 +58,10 @@ pub struct HarnessTemplateRegistry {
     templates: RwLock<HashMap<String, RegisteredHarnessTemplate>>,
 }
 
+/// Reserved for local, server-owned admission. The public registration RPC
+/// must not retarget a previously persisted managed template name.
+pub(crate) const PINNED_TEMPLATE_PREFIX: &str = "duya.app.pinned.v1:";
+
 impl HarnessTemplateRegistry {
     pub async fn register(&self, name: String, spec: HarnessSpec) {
         self.register_with_slots(name, spec, BTreeMap::new()).await;
@@ -68,7 +72,10 @@ impl HarnessTemplateRegistry {
         name: String,
         spec: HarnessSpec,
         contract_slots: BTreeMap<String, ContractSlotBindingRecord>,
-    ) {
+    ) -> bool {
+        if name.starts_with(PINNED_TEMPLATE_PREFIX) {
+            return false;
+        }
         self.templates.write().await.insert(
             name,
             RegisteredHarnessTemplate {
@@ -76,9 +83,53 @@ impl HarnessTemplateRegistry {
                 contract_slots,
             },
         );
+        true
+    }
+
+    /// Register a version-specific identity from an independently verified
+    /// Host admission. Persist the returned name in the Actor's Template spec,
+    /// so a subsequent wake does not fall forward to another registration.
+    /// Not exposed through RPC. Linux verified-bundle admission supplies a
+    /// binding digest here; the Host additionally checks the exact bundle bytes
+    /// and Actor identity at wake.
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) async fn register_pinned(
+        &self,
+        artifact_sha256: &str,
+        spec: HarnessSpec,
+        contract_slots: BTreeMap<String, ContractSlotBindingRecord>,
+    ) -> Option<String> {
+        if artifact_sha256.len() != 64
+            || !artifact_sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            || !matches!(
+                &spec,
+                HarnessSpec::Command { .. } | HarnessSpec::IsolatedCommand { .. }
+            )
+        {
+            return None;
+        }
+        let identity = serde_json::to_vec(&(artifact_sha256, &spec, &contract_slots)).ok()?;
+        let name = format!(
+            "{PINNED_TEMPLATE_PREFIX}{}",
+            kernel_core::jcs::sha256_hex(&identity)
+        );
+        self.templates
+            .write()
+            .await
+            .entry(name.clone())
+            .or_insert(RegisteredHarnessTemplate {
+                spec,
+                contract_slots,
+            });
+        Some(name)
     }
 
     pub async fn unregister(&self, name: &str) -> bool {
+        if name.starts_with(PINNED_TEMPLATE_PREFIX) {
+            return false;
+        }
         self.templates.write().await.remove(name).is_some()
     }
 
@@ -152,7 +203,13 @@ impl WatchBroadcaster {
         let _ = self.tx.send(LiveBroadcastItem::Journal(ev));
     }
 
-    pub fn publish_delta(&self, actor_id: ActorId, call_id: CallId, chunk_index: u64, data: JsonValue) {
+    pub fn publish_delta(
+        &self,
+        actor_id: ActorId,
+        call_id: CallId,
+        chunk_index: u64,
+        data: JsonValue,
+    ) {
         let _ = self.tx.send(LiveBroadcastItem::Delta {
             actor_id,
             call_id,
@@ -199,5 +256,84 @@ impl WatchBroadcaster {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod pinned_template_tests {
+    use super::*;
+
+    fn command(path: &str) -> HarnessSpec {
+        HarnessSpec::Command {
+            program: "node".into(),
+            args: vec![path.into()],
+            cwd: None,
+            env: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_wake_does_not_fall_forward_to_a_different_registration() {
+        let registry = HarnessTemplateRegistry::default();
+        let old = command("/approved/v1/entry.mjs");
+        let new = command("/approved/v2/entry.mjs");
+        let pinned = registry
+            .register_pinned(&"a".repeat(64), old.clone(), BTreeMap::new())
+            .await
+            .unwrap();
+        // The same serializable spec shape is already persisted in ActorRecord.
+        let persisted = serde_json::to_vec(&HarnessSpec::Template {
+            name: pinned.clone(),
+        })
+        .unwrap();
+        let HarnessSpec::Template { name } = serde_json::from_slice(&persisted).unwrap() else {
+            panic!("expected retained template name")
+        };
+        assert!(
+            !registry
+                .register_with_slots(name.clone(), new.clone(), BTreeMap::new())
+                .await
+        );
+        let updated = registry
+            .register_pinned(&"b".repeat(64), new.clone(), BTreeMap::new())
+            .await
+            .unwrap();
+        assert_ne!(name, updated);
+        assert_eq!(registry.resolve(&name).await, Some(old.clone()));
+        assert_eq!(registry.resolve(&updated).await, Some(new.clone()));
+        assert!(!registry.unregister(&name).await);
+        assert_eq!(registry.resolve(&name).await, Some(old.clone()));
+
+        let after_restart = HarnessTemplateRegistry::default();
+        after_restart
+            .register_pinned(&"b".repeat(64), new, BTreeMap::new())
+            .await
+            .unwrap();
+        assert_eq!(after_restart.resolve(&name).await, None);
+        assert_eq!(
+            after_restart
+                .register_pinned(&"a".repeat(64), old.clone(), BTreeMap::new())
+                .await
+                .unwrap(),
+            name
+        );
+        assert_eq!(after_restart.resolve(&name).await, Some(old));
+    }
+
+    #[tokio::test]
+    async fn ordinary_template_registration_is_unchanged() {
+        let registry = HarnessTemplateRegistry::default();
+        let replacement = command("replacement");
+        assert!(
+            registry
+                .register_with_slots("builtin".into(), command("before"), BTreeMap::new())
+                .await
+        );
+        assert!(
+            registry
+                .register_with_slots("builtin".into(), replacement.clone(), BTreeMap::new())
+                .await
+        );
+        assert_eq!(registry.resolve("builtin").await, Some(replacement));
     }
 }

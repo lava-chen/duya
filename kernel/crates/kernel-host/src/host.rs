@@ -103,6 +103,10 @@ pub struct KernelHost {
     grant_updates: RwLock<()>,
     /// Tracks last published journal seq per actor so new DB journal rows push live to watchers.
     last_published_seq: DashMap<ActorId, JournalSeq>,
+    #[cfg(target_os = "linux")]
+    verified_bundles: DashMap<String, crate::verified_bundle::ApprovedBundle>,
+    #[cfg(all(test, target_os = "linux"))]
+    test_receipt_gates: DashMap<String, private_admission_broker_test::ReceiptGate>,
 }
 
 impl KernelHost {
@@ -137,7 +141,93 @@ impl KernelHost {
             start_time: Instant::now(),
             grant_updates: RwLock::new(()),
             last_published_seq: DashMap::new(),
+            #[cfg(target_os = "linux")]
+            verified_bundles: DashMap::new(),
+            #[cfg(all(test, target_os = "linux"))]
+            test_receipt_gates: DashMap::new(),
         })
+    }
+
+    /// Explicit opt-in from trusted Rust embedding code only. Not an RPC,
+    /// package/daemon flag or renderer API. The embedder must verify owner
+    /// approval for this exact actor, entry path, digest and interpreter.
+    #[cfg(target_os = "linux")]
+    pub async fn admit_verified_local_bundle(
+        &self,
+        actor_id: &str,
+        approved_entry: &std::path::Path,
+        approved_digest: [u8; 32],
+        system_node: &std::path::Path,
+    ) -> std::io::Result<String> {
+        use std::io::{Error, ErrorKind};
+        if actor_id.is_empty() || !approved_entry.is_absolute() {
+            return Err(Error::new(ErrorKind::InvalidInput, "invalid bundle approval"));
+        }
+        #[cfg(test)]
+        if let Some(gate) = self.test_receipt_gates.get(actor_id) {
+            gate.authorize_at(Self::now_ms())?;
+            let approval = &gate.approval;
+            if approval.reviewed_entry != approved_entry || approval.entry_digest != approved_digest
+                || approval.root_owned_node != system_node
+            {
+                return Err(Error::new(ErrorKind::PermissionDenied, "receipt binding mismatch"));
+            }
+        }
+        let interpreter = crate::verified_bundle::trusted_interpreter(system_node)?;
+        let program = interpreter.path.to_str()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "invalid interpreter path"))?
+            .to_owned();
+        let entry = approved_entry.to_str()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "invalid entry path"))?;
+        let identity = serde_json::to_vec(&(actor_id, &approved_digest[..], entry, &interpreter))
+            .map_err(Error::other)?;
+        #[cfg(test)]
+        let identity = if let Some(gate) = self.test_receipt_gates.get(actor_id) {
+            serde_json::to_vec(&(identity, gate.binding()?)).map_err(Error::other)?
+        } else {
+            identity
+        };
+        let bundle = crate::verified_bundle::ApprovedBundle {
+            actor_id: actor_id.to_owned(),
+            path: approved_entry.to_owned(),
+            digest: approved_digest,
+            interpreter,
+        };
+        // Refuse admission when reading, digesting, or sealing is unavailable.
+        drop(bundle.sealed_snapshot()?);
+        drop(bundle.sealed_runtime()?);
+        let name = self.templates.register_pinned(
+            &sha256_hex(&identity),
+            HarnessSpec::IsolatedCommand { program, args: vec!["-".into()] },
+            BTreeMap::new(),
+        ).await.ok_or_else(|| Error::other("invalid template identity"))?;
+        let _grant_update = self.grant_updates.write().await;
+        let expected = HarnessSpec::Template { name: name.clone() };
+        if let Some(actor) = self.storage.get_actor(actor_id).map_err(Error::other)? {
+            if actor.harness_spec != expected || !actor.mounts.is_empty()
+                || actor.environment.is_some()
+                || !self.storage.list_grants(actor_id).map_err(Error::other)?.is_empty()
+            {
+                return Err(Error::new(ErrorKind::PermissionDenied, "invalid reserved Actor admission"));
+            }
+        } else {
+            self.storage.create_actor(CreateActorParams {
+                actor_id: actor_id.to_owned(),
+                parent_actor_id: None,
+                root_correlation_id: format!("corr_{}", Ulid::new()),
+                harness_spec: expected,
+                mounts: vec![],
+                environment: None,
+                grants: vec![],
+                budget: Default::default(),
+                supervision: Default::default(),
+                metadata: json!({}),
+                max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
+                now_ms: Self::now_ms(),
+            }).map_err(Error::other)?;
+        }
+        self.verified_bundles.entry(name.clone()).or_insert(bundle);
+        Ok(name)
     }
 
     pub fn now_ms() -> TimestampMs {
@@ -318,6 +408,43 @@ impl KernelHost {
             _ => return,
         };
 
+        #[cfg(target_os = "linux")]
+        let (mut verified_input, mut verified_runtime) = (None, None);
+        #[cfg(not(target_os = "linux"))]
+        let verified_input: Option<Stdio> = None;
+        if let HarnessSpec::Template { name } = &actor.harness_spec
+            && name.starts_with(crate::state::PINNED_TEMPLATE_PREFIX)
+        {
+            #[cfg(target_os = "linux")]
+            {
+                if !actor.mounts.is_empty() || actor.environment.is_some()
+                    || !self.storage.list_grants(actor_id).is_ok_and(|grants| grants.is_empty())
+                {
+                    return;
+                }
+                let bundle = self.verified_bundles.get(name).map(|entry| entry.value().clone());
+                let Some(bundle) = bundle else { return };
+                if bundle.actor_id != actor_id || !isolated || args != ["-"]
+                    || bundle.interpreter.path.to_str() != Some(&program)
+                {
+                    return;
+                }
+                let Ok(snapshot) = bundle.sealed_snapshot() else { return };
+                let Ok(runtime) = bundle.sealed_runtime() else { return };
+                verified_input = Some(Stdio::from(snapshot));
+                verified_runtime = Some(runtime);
+            }
+            #[cfg(not(target_os = "linux"))]
+            return;
+        }
+
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(gate) = self.test_receipt_gates.get(actor_id)
+            && gate.authorize_at(Self::now_ms()).is_err()
+        {
+            return;
+        }
+
         let raw_token = format!("lt_{}_{}", Ulid::new(), Ulid::new());
         let token_hash = sha256_hex(raw_token.as_bytes());
         let now = Self::now_ms();
@@ -344,7 +471,7 @@ impl KernelHost {
             return;
         }
 
-        let cmd = if isolated {
+        let standard_command = || if isolated {
             crate::harness_sandbox::command(&self.config.socket_path, &program, &args)
         } else {
             let mut cmd = Command::new(&program);
@@ -352,11 +479,19 @@ impl KernelHost {
                 .env("DUYA_KERNEL_SOCKET", &self.config.socket_path);
             Ok(cmd)
         };
+        #[cfg(target_os = "linux")]
+        let cmd = if let Some(runtime) = verified_runtime {
+            crate::harness_sandbox::command_with_runtime(&self.config.socket_path, runtime)
+        } else {
+            standard_command()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let cmd = standard_command();
         let child = cmd.and_then(|mut cmd| {
             cmd.env("DUYA_ACTOR_ID", actor_id)
                 .env("DUYA_LEASE_TOKEN", &raw_token)
                 .env_remove("DUYA_KERNEL_WS_TOKEN")
-                .stdin(Stdio::null())
+                .stdin(verified_input.unwrap_or_else(Stdio::null))
                 .stdout(if isolated {
                     Stdio::null()
                 } else {
@@ -2157,6 +2292,29 @@ impl KernelHost {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+    pub async fn notify_private_app_message(self: &Arc<Self>, actor_id: &str, should_wake: bool) {
+        self.publish_new_journal_events(actor_id);
+        self.post_admit_notify(actor_id, should_wake, false).await;
+    }
+
+    /// Called only by the private Linux broker after the same database
+    /// transaction fenced this Actor's exact lease and committed revocation.
+    #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
+    pub fn request_private_app_stop(&self, actor_id: &str, epoch: LeaseEpoch) {
+        if let Some(target) = self.actor_processes.get(actor_id)
+            && target.value().0 == epoch
+        {
+            target.value().1.cancel();
+        }
+        if let Some((_, handle)) = self.active.remove_if(actor_id, |_, h| h.epoch == epoch) {
+            handle.shutdown.cancel();
+            handle.cancel_all_in_flight();
+            handle.trap_waiters.clear();
+        }
+        self.publish_new_journal_events(actor_id);
+    }
+
     fn notify_killed_actor(&self, actor_id: &str) {
         self.cancel_background_processes(actor_id, None);
         self.stop_actor_harness(actor_id);
@@ -2274,6 +2432,13 @@ impl KernelHost {
         grant: GrantSpec,
     ) -> Result<JsonValue, KernelError> {
         let _grant_update = self.grant_updates.write().await;
+        if let Some(actor) = self.storage.get_actor(actor_id)?
+            && matches!(actor.harness_spec, HarnessSpec::Template { ref name }
+                if name.starts_with(crate::state::PINNED_TEMPLATE_PREFIX))
+        {
+            return Err(KernelError::new(KernelErrorCode::Unauthorized,
+                "reserved bundle Actor cannot receive grants"));
+        }
         let rec = self.storage.add_grant(actor_id, grant, Self::now_ms())?;
         // Synchronously update in-memory fast-path handle (spec Invariant 5).
         if let Some(h) = self.active.get(actor_id) {
@@ -2494,3 +2659,91 @@ mod host_profile_tests {
         assert!(!requires_host_effect_approval(SecurityProfile::Host, "/models/default", true));
     }
 }
+
+#[cfg(all(test, unix))]
+mod pinned_actor_wake_tests {
+    use super::*;
+    use kernel_storage_sqlite::{SqliteStorage, SqliteStorageConfig};
+
+    #[tokio::test]
+    async fn persisted_actor_without_exact_registration_is_not_leased_after_host_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("kernel.db");
+        let make_host = || {
+            KernelHost::new(
+                KernelHostConfig::new(dir.path().join("kernel.sock"), "full"),
+                Arc::new(SqliteStorage::open(SqliteStorageConfig::new(&db)).unwrap()),
+                Arc::new(DriverDispatcher::default()),
+            )
+        };
+        let command = |name: &str| HarnessSpec::Command {
+            program: dir.path().join(name).to_string_lossy().into_owned(),
+            args: Vec::new(),
+            cwd: None,
+            env: BTreeMap::new(),
+        };
+        let host = make_host();
+        let template = host
+            .templates
+            .register_pinned(&"a".repeat(64), command("v1-not-launched"), BTreeMap::new())
+            .await
+            .unwrap();
+        let original = host
+            .storage
+            .create_actor(CreateActorParams {
+                actor_id: "act_pinned".into(),
+                parent_actor_id: None,
+                root_correlation_id: "corr_pinned".into(),
+                harness_spec: HarnessSpec::Template {
+                    name: template.clone(),
+                },
+                mounts: vec![],
+                environment: None,
+                grants: vec![],
+                budget: Default::default(),
+                supervision: Default::default(),
+                metadata: json!({}),
+                max_consecutive_failures: 3,
+                now_ms: KernelHost::now_ms(),
+            })
+            .unwrap();
+        drop(host);
+
+        let host = make_host();
+        let replacement = host
+            .templates
+            .register_pinned(&"b".repeat(64), command("v2-not-launched"), BTreeMap::new())
+            .await
+            .unwrap();
+        assert_ne!(replacement, template);
+        assert!(
+            !host
+                .templates
+                .register_with_slots(
+                    template.clone(),
+                    command("replacement-not-launched"),
+                    BTreeMap::new(),
+                )
+                .await
+        );
+        host.try_wake_actor(&original.actor_id).await;
+        let retained = host.storage.get_actor(&original.actor_id).unwrap().unwrap();
+        assert_eq!(
+            retained.harness_spec,
+            HarnessSpec::Template { name: template }
+        );
+        assert_eq!(retained.status, ActorStatus::Created);
+        assert_eq!(retained.lease_epoch, original.lease_epoch);
+        assert_eq!(retained.last_journal_seq, original.last_journal_seq);
+        assert!(!host.active.contains_key(&original.actor_id));
+        assert!(!host.actor_processes.contains_key(&original.actor_id));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "verified_fixture_wake_test.rs"]
+mod verified_fixture_wake_test;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "private_admission_broker_test.rs"]
+mod private_admission_broker_test;

@@ -1,5 +1,5 @@
 import type { CreateSessionInput, SessionPort } from "@duya/plugin/session";
-import type { RemoteMcpPort } from "@duya/client/host";
+import type { InstalledAppPort, RemoteMcpPort } from "@duya/client/host";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
 import type { HostCatalogModel, HostMenuAction } from "@duya/ui";
 
@@ -18,6 +18,12 @@ export interface DuyaHostApi {
   };
   pluginService(id: string, operation: string, payload?: unknown): Promise<unknown>;
   protectedSession(input: CreateSessionInput): Promise<Awaited<ReturnType<SessionPort["createSession"]>> | null>;
+  installedApps: InstalledAppPort;
+  localHarnesses: {
+    list(): Promise<Array<{ id: string; name: string; version: string; harnessName: string; active: boolean }>>;
+    install(): Promise<{ id: string; message: string; runtimeWarning?: string } | null>;
+    mutate(action: "enable" | "disable", id: string): Promise<{ id: string; message: string; runtimeWarning?: string } | null>;
+  };
   marketplace: MarketplacePort & MarketplaceSkillsPort;
   remoteMcp: RemoteMcpPort;
   modelCatalog: {
@@ -36,7 +42,7 @@ export interface DuyaHostApi {
   dialog: { pickDirectory(): Promise<string | null> };
   shell: { openExternal(url: string): Promise<void> };
   app: {
-    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localHarnessDev: boolean; localMarketplace: boolean }>;
+    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; installedAppControl?: true; localHarnessDev: boolean; localMarketplace: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
     runMenuAction(action: DesktopMenuAction): Promise<void>;
   };
@@ -46,6 +52,8 @@ export const ipc = {
   remoteMcpSetWriteMode: "remote-mcp:write-mode",
   remoteMcpReconnect: "remote-mcp:reconnect", remoteMcpDisconnect: "remote-mcp:disconnect",
   pluginService: "plugins:service", protectedSession: "sessions:protectedCreate",
+  installedAppOpen: "installed-app:open", installedAppOp: "installed-app:op",
+  harnessList: "harnesses:list", harnessInstall: "harnesses:install", harnessMutate: "harnesses:mutate",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
   modelCatalog: "models:catalog", modelEnabled: "models:enabled", modelActivate: "models:activate",
   marketplaceSkillMounts: "marketplace:skillMounts",

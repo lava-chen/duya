@@ -47,6 +47,14 @@ const browserHostDependencies = new Set([
   "@duya-ai/protocol",
 ]);
 
+// The credential-free App protocol is bound only at the trusted browser Host
+// boundary. Do not add this import to the portable UI or bundled Coding UI.
+const browserHostAppProtocolBinders = new Set([
+  `${browserHostRoot}/sandbox/frame.tsx`,
+  `${browserHostRoot}/sandbox/app-session-adapter.ts`,
+  `${browserHostRoot}/sandbox/installed-app-port.ts`,
+]);
+
 const codingUiDependencies = new Set([
   ...visualDependencies,
   "@duya/plugin/session",
@@ -152,7 +160,10 @@ for (const file of globSync(`${browserHostRoot}/**/*.{ts,tsx}`, {
     const target = resolveRelative(file, name);
     const allowed = target !== undefined
       ? inside(browserHostRoot, target) || target === "packages/client/src/core/index"
-      : !isBuiltin(name) && browserHostDependencies.has(name);
+      : !isBuiltin(name) && (
+        browserHostDependencies.has(name) ||
+        (name === "@duya-ai/client-sdk/app" && browserHostAppProtocolBinders.has(file.replaceAll("\\", "/")))
+      );
     if (!allowed) violations.push(`${file}: ${name}`);
   });
 }

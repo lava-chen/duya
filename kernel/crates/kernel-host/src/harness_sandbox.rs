@@ -15,8 +15,25 @@ pub(crate) fn command(
     program: &str,
     args: &[String],
 ) -> std::io::Result<Command> {
+    build_command(control_socket, program, args, None)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn command_with_runtime(
+    control_socket: &Path,
+    runtime: std::fs::File,
+) -> std::io::Result<Command> {
+    build_command(control_socket, "", &["-".into()], Some(runtime))
+}
+
+fn build_command(
+    control_socket: &Path,
+    program: &str,
+    args: &[String],
+    runtime: Option<std::fs::File>,
+) -> std::io::Result<Command> {
     let program = Path::new(program);
-    if !program.is_absolute() || !program.is_file() {
+    if runtime.is_none() && (!program.is_absolute() || !program.is_file()) {
         return Err(std::io::Error::other(
             "isolated harness requires an absolute executable file",
         ));
@@ -47,10 +64,31 @@ pub(crate) fn command(
             cmd.args(["--ro-bind", directory, directory]);
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some(runtime) = runtime {
+        use std::os::fd::AsRawFd;
+        let fd = runtime.as_raw_fd();
+        cmd.args(["--perms", "0500", "--ro-bind-data"])
+            .arg(fd.to_string())
+            .arg("/harness");
+        // SAFETY: fcntl is async-signal-safe; clear CLOEXEC only in the
+        // child executing trusted bwrap. The captured File owns the FD;
+        // bubblewrap consumes it during sandbox setup, not the app.
+        unsafe {
+            cmd.pre_exec(move || {
+                let fd = runtime.as_raw_fd();
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    } else {
+        cmd.arg("--ro-bind").arg(program).arg("/harness");
+    }
+    #[cfg(not(target_os = "linux"))]
+    cmd.arg("--ro-bind").arg(program).arg("/harness");
     cmd.arg("--ro-bind")
-        .arg(program)
-        .arg("/harness")
-        .arg("--ro-bind")
         .arg(socket_path(control_socket))
         .arg("/kernel.sock")
         .args(["--chdir", "/tmp", "--setenv", "HOME", "/tmp"])

@@ -25,6 +25,7 @@ type Grouping = "source" | "none";
 type Detail = { type: Category | "plugin-skill" | "connector"; id: string } | { type: "mcp-help" | "skills-help" };
 
 interface HubProps {
+  localHarnessManager?: ReactNode;
   initialCategory?: Exclude<Category, "marketplace">;
   marketplace?: MarketplacePort;
   marketplaceCanInstall?: boolean;
@@ -47,7 +48,7 @@ interface HubProps {
   skills?: ReturnType<typeof workspaceSkillInventory>;
 }
 
-export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, renderPluginSettings, renderPluginAccess, connect, refresh, toggle, loadMcp, remoteMcp, remoteMcpNeedsConnection, skills, loadPluginSkills, skillControls, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
+export function PluginHub({ zh, connected, connecting, refreshing, plugins, localHarnessManager, open, renderPluginSettings, renderPluginAccess, connect, refresh, toggle, loadMcp, remoteMcp, remoteMcpNeedsConnection, skills, loadPluginSkills, skillControls, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
   useEffect(() => {
     setCategory(initialCategory);
@@ -354,6 +355,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
 
   return <PluginHubList title={t("Plugin Hub", "插件中心")} controlsHidden={category === "marketplace" && marketDetail} toolbar={<>
     <PluginHubSearch label={category === "marketplace" ? t("Search the marketplace", "搜索插件市场") : category === "skills" ? t("Search skills", "搜索技能") : t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
+    {category === "harnesses" && localHarnessManager}
     {category === "marketplace" ? <Button className="duya-hub-primary" onClick={() => setMarketRevision(value => value + 1)}>
       <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}</Button>
     : category === "mcp" ? <Button className="duya-hub-primary" disabled={!connected || (category === "mcp" && !mcp && !mcpError)}
