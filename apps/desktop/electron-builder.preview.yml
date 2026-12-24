@@ -122,6 +122,11 @@ deb:
   - libsecret-1-0
   - libasound2t64 | libasound2
 rpm:
+  # Prebuilt Electron binaries can share build IDs with unrelated packages.
+  # Keep the actual chrome-sandbox executable; do not claim global debug links.
+  fpm:
+  - --rpm-rpmbuild-define
+  - _build_id_links none
   depends:
   - gtk3
   - libnotify
