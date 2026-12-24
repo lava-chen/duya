@@ -6,6 +6,10 @@ import { desktopPluginServices } from "./memory-service";
 import { installMenu } from "./menu";
 import { desktopRemoteMcp } from "./remote-mcp";
 import { openWindow } from "./window";
+import { applyPackagedProfile } from "./packaged-profile";
+
+// Select packaged identity before creating services or taking the instance lock.
+applyPackagedProfile(app);
 
 // Secure custom schemes must be registered before Electron becomes ready.
 require("../../live/workbench.cjs").registerLive();

@@ -1,0 +1,22 @@
+extends: ./electron-builder.preview.yml
+appId: com.duya.preview.rpm
+productName: DUYA-Preview
+extraMetadata:
+  desktopName: duya-preview.desktop
+  duyaPackagedProfile: linux-rpm-preview-v1
+  license: MIT
+afterPack: scripts/after-pack-preview-rpm.cjs
+directories:
+  output: release-preview-rpm
+linux:
+  executableName: duya-preview
+  syncDesktopName: true
+  desktop:
+    entry:
+      Name: DUYA Preview
+      StartupWMClass: duya-preview
+  target: rpm
+rpm:
+  packageName: duya-desktop-preview
+  artifactName: DUYA-Preview-${version}-${arch}.rpm
+publish: null
