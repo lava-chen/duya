@@ -1,9 +1,11 @@
 import type { BrowserWindow } from "electron";
 import { afterEach, test, expect, vi } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync, symlinkSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { desktopLocalHarnesses } from "./local-harness";
+import { checkHarnessCompatibility, desktopLocalHarnessRegistration, withDesktopHarnessRuntime } from "./local-harness-registration";
+import { localHarnessDirectoryName } from "@duya/plugin/node";
 
 const native = vi.hoisted(() => ({ pick: vi.fn(), confirm: vi.fn() }));
 // Desktop Vite defaults to browser export conditions; exercise the real main-process implementation.
@@ -59,15 +61,43 @@ test("changing picked bytes while the confirmation is open fails closed", async 
   expect(await f.host.list()).toEqual([]);
 });
 
-test("Desktop permits repeated identical selection but refuses replacement and uninstall", async () => {
+test("Desktop permits repeated identical selection but refuses replacement", async () => {
   const f = fixture();
   native.confirm.mockResolvedValue({ response: 1 });
   await f.host.install();
   expect(await f.host.install()).toMatchObject({ message: expect.stringContaining("No code or trust was changed") });
   writeFileSync(join(f.directory, "main.mjs"), "// changed after a prior installation");
   await expect(f.host.install()).rejects.toMatchObject({ code: "LOCAL_HARNESS_VERSION_IN_USE_UNVERIFIED" });
-  await expect(f.host.mutate("uninstall", "local.nativefixture")).rejects.toThrow("Invalid local Harness preference operation");
   expect(await f.host.list()).toEqual([expect.objectContaining({ id: "local.nativefixture", active: true })]);
+});
+
+test("Desktop uninstall removes only the approved local Harness and refuses while a session uses it", async () => {
+  const f = fixture();
+  native.confirm.mockResolvedValue({ response: 1 });
+  await f.host.install();
+  let active: string[] = [];
+  const guarded = desktopLocalHarnesses(() => f.window, async () => ({ dataDir: f.dataDir, bundledPluginDirs: [] }),
+    undefined, async () => active);
+  active = ["actor-active"];
+  await expect(guarded.mutate("uninstall", "local.nativefixture")).rejects.toThrow("Cannot uninstall");
+  expect(await guarded.list()).toHaveLength(1);
+  active = [];
+  expect(await guarded.mutate("uninstall", "local.nativefixture")).toMatchObject({ message: expect.stringContaining("Uninstalled") });
+  expect(await guarded.list()).toEqual([]);
+  await expect(guarded.mutate("uninstall", "local.nativefixture")).rejects.toThrow("Only managed local Harnesses");
+});
+
+test("Desktop refuses an incompatible Kernel protocol version before trusting the package", async () => {
+  const f = fixture();
+  writeFileSync(join(f.directory, "duya-plugin.json"), JSON.stringify({
+    schemaVersion: 1, id: "local.nativefixture", name: "Native fixture", version: "0.1.0",
+    agent: { name: "nativefixture", harnessName: "nativefixture", version: "0.1.0",
+      trustTier: "in-process-trusted", minKernelProtocolVersion: "999",
+      entrypoint: { program: "node", args: ["./main.mjs"] }, protocol: { id: "local.nativefixture/v1" } },
+  }));
+  native.confirm.mockResolvedValue({ response: 1 });
+  await expect(f.host.install()).rejects.toThrow("requires Kernel protocol version 999");
+  expect(native.confirm).not.toHaveBeenCalled();
 });
 
 test("only the main native trust receipt can issue one same-artifact App policy; defaults stay closed", async () => {
@@ -121,4 +151,37 @@ test("ordinary manager works with disabled backend and missing or stale socket a
   expect(await ordinary.mutate("disable", "local.nativefixture")).not.toBeNull();
   expect(await ordinary.list()).toEqual([expect.objectContaining({ id: "local.nativefixture", active: false })]);
   expect(await ordinary.issueInstalledAppPolicy("local.nativefixture")).toBeNull();
+});
+
+test("desktop-registered node Harnesses run the Electron binary in Node mode", () => {
+  const base = { name: "sample", spec: { program: "/opt/DUYA-Preview/duya-preview", args: ["/data/harness.mjs"], cwd: null, env: {} } };
+  expect(withDesktopHarnessRuntime(base, "/opt/DUYA-Preview/duya-preview", true).spec.env).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
+  expect(withDesktopHarnessRuntime(base, "/usr/bin/node", true)).toBe(base);
+  expect(withDesktopHarnessRuntime(base, "/opt/DUYA-Preview/duya-preview", false)).toBe(base);
+});
+
+test("registration status tolerates a fresh Host without plugins.json before the first Harness install", () => {
+  const base = mkdtempSync(join(tmpdir(), "duya-desktop-empty-"));
+  roots.push(base);
+  const scope = { dataDir: base, bundledPluginDirs: [], socketPath: join(base, "kernel.sock"), kernelEpoch: undefined };
+  const registration = desktopLocalHarnessRegistration();
+  expect(registration.listStatus(scope)).toEqual([]);
+});
+
+test("registration status refuses unsupported protocol, missing trust tiers and tampered installed bytes", async () => {
+  const f = fixture();
+  native.confirm.mockResolvedValue({ response: 1 });
+  await f.host.install();
+  const registration = desktopLocalHarnessRegistration();
+  const scope = { dataDir: f.dataDir, socketPath: join(f.dataDir, "kernel.sock"), bundledPluginDirs: [] };
+  expect(registration.listStatus(scope)).toEqual([expect.objectContaining({
+    id: "local.nativefixture", launchStatus: { ok: true, harnessName: "nativefixture", protocol: "local.nativefixture/v1" },
+  })]);
+  const installedManifest = join(f.dataDir, "plugins", localHarnessDirectoryName("local.nativefixture"), "duya-plugin.json");
+  const installedBytes = join(f.dataDir, "plugins", localHarnessDirectoryName("local.nativefixture"), "main.mjs");
+  writeFileSync(installedBytes, "// tampered after trust\n");
+  expect(registration.listStatus(scope)[0]?.launchStatus).toMatchObject({ ok: false, reason: expect.stringContaining("changed after trust") });
+  expect(checkHarnessCompatibility({ ...JSON.parse(readFileSync(installedManifest, "utf8")), agent: {
+    ...JSON.parse(readFileSync(installedManifest, "utf8")).agent, minKernelProtocolVersion: "999",
+  } }, join(f.dataDir, "plugins"), {}, "1")).toMatchObject({ ok: false, reason: expect.stringContaining("Kernel protocol version 999") });
 });

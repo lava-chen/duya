@@ -1,10 +1,14 @@
+import { PROTOCOL_VERSION } from "@duya-ai/protocol";
 import { dialog, type BrowserWindow } from "electron";
 import { createInstalledAppAdmission, inspectLocalHarness, listManagedLocalHarnesses, mutateLocalHarness, type LocalHarnessServiceOptions, type VerifiedInstalledAppLauncher } from "@duya/client/host";
+import { inspectLocalHarnessArtifact } from "@duya/plugin/node";
+import { checkHarnessCompatibility } from "./local-harness-registration";
 
 export function desktopLocalHarnesses(
   owner: () => BrowserWindow | undefined,
   localHost: () => Promise<LocalHarnessServiceOptions>,
   verifiedAppLauncher?: VerifiedInstalledAppLauncher,
+  activeActorNames?: (scope: LocalHarnessServiceOptions, harnessName: string) => Promise<string[]>,
 ) {
   const appAdmission = createInstalledAppAdmission(localHost, verifiedAppLauncher);
   let pending = false;
@@ -34,12 +38,17 @@ export function desktopLocalHarnesses(
       const directory = picked.filePaths[0]!;
       const preview = inspectLocalHarness(directory);
       if (!idPattern.test(preview.id)) throw new Error("Unsupported local Harness ID.");
+      const { manifest } = inspectLocalHarnessArtifact(directory);
+      const compatibility = checkHarnessCompatibility(manifest, directory,
+        { trusted: [`${preview.id}@${preview.integrity}`] }, PROTOCOL_VERSION);
+      if (!compatibility.ok) throw new Error(compatibility.reason);
       const confirm = await dialog.showMessageBox(window, {
         type: "warning",
         title: "Trust local Harness?",
         message: `Install and enable ${label(preview.name)} (${label(preview.id)})?`,
         detail: [
           `Version: ${label(preview.version)}\nProtocol: ${label(preview.protocol)}\nDigest: ${preview.integrity}`,
+          preview.minKernelProtocolVersion ? `Requires Kernel protocol: ${label(preview.minKernelProtocolVersion)}` : "",
           `Models: ${preview.models.map(label).join(", ").slice(0, 1000) || "none"}\nResources: ${preview.resources.map(label).join(", ").slice(0, 1000) || "none"}`,
           `App commands: ${preview.appCommands.map(label).join(", ").slice(0, 1200) || "none"}\nApp events: ${preview.appEvents.map(label).join(", ").slice(0, 1200) || "none"}`,
           "This package contains executable Node code. Grant trust only to a publisher you trust. Installation does not start it, and this trust is not a security sandbox.",
@@ -66,10 +75,20 @@ export function desktopLocalHarnesses(
       return receipt;
     }),
     mutate: (action: unknown, id: unknown) => exclusive(async () => {
-      if ((action !== "enable" && action !== "disable") ||
+      if ((action !== "enable" && action !== "disable" && action !== "uninstall") ||
           typeof id !== "string" || !idPattern.test(id)) throw new Error("Invalid local Harness preference operation.");
       const scope = await localHost();
-      if (!listManagedLocalHarnesses(scope).some(item => item.id === id)) throw new Error("Only managed local Harnesses can be changed here.");
+      const item = listManagedLocalHarnesses(scope).find(entry => entry.id === id);
+      if (!item) throw new Error("Only managed local Harnesses can be changed here.");
+      if (action === "uninstall") {
+        const active = activeActorNames ? await activeActorNames(scope, item.harnessName) : [];
+        if (active.length) {
+          throw new Error(`Cannot uninstall ${id}: ${active.length} active session(s) still use ${item.harnessName}.`);
+        }
+        const result = await mutateLocalHarness(scope, { kind: "uninstall", id });
+        await appAdmission.revoke(id);
+        return result;
+      }
       const result = await mutateLocalHarness({ ...scope, mutationPolicy: "fresh-only" }, { kind: action, id });
       if (action === "disable") {
         try {

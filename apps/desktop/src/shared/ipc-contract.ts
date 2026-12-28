@@ -20,9 +20,12 @@ export interface DuyaHostApi {
   protectedSession(input: CreateSessionInput): Promise<Awaited<ReturnType<SessionPort["createSession"]>> | null>;
   installedApps: InstalledAppPort;
   localHarnesses: {
-    list(): Promise<Array<{ id: string; name: string; version: string; harnessName: string; active: boolean }>>;
+    list(): Promise<Array<{
+      id: string; name: string; version: string; harnessName: string; active: boolean;
+      launchStatus: { ok: true; harnessName: string; protocol: string } | { ok: false; reason: string };
+    }>>;
     install(): Promise<{ id: string; message: string; runtimeWarning?: string } | null>;
-    mutate(action: "enable" | "disable", id: string): Promise<{ id: string; message: string; runtimeWarning?: string } | null>;
+    mutate(action: "enable" | "disable" | "uninstall", id: string): Promise<{ id: string; message: string; runtimeWarning?: string } | null>;
   };
   marketplace: MarketplacePort & MarketplaceSkillsPort;
   remoteMcp: RemoteMcpPort;

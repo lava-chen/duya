@@ -4,7 +4,7 @@ import type { KernelClient } from "@duya-ai/client-sdk/ws";
 import type { KernelClientError } from "@duya-ai/client-sdk/ws";
 import { sandboxScopes, type SandboxScope } from "./sandbox/permissioned-kernel-bridge";
 
-export type PluginItem = { id: string; name: string; description?: string; version?: string; enabled: boolean; view?: boolean; builtin?: boolean; iconData?: string; harness?: string };
+export type PluginItem = { id: string; name: string; description?: string; version?: string; enabled: boolean; view?: boolean; builtin?: boolean; iconData?: string; harness?: string; launchStatus?: { ok: true; harnessName: string; protocol: string } | { ok: false; reason: string } };
 /** Keep icon transport local and inert at the privileged shell boundary. */
 export function pluginIconSrc(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 44_000
