@@ -249,3 +249,36 @@ jobs:
         run: |
           gh release create "packages/v$VERSION" --verify-tag --draft --latest=false \
             --title "Duya TypeScript SDKs $VERSION" "$RUNNER_TEMP/sdk/"*
+
+  delivery-assets:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/delivery/sdk-assets-0.1.1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify checksums and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd delivery/sdk-assets
+          sha256sum -c EXAMPLES-SHA256SUMS
+          gh release upload packages/v0.1.1 duya-harness-authoring.zip hello-duya-example.zip EXAMPLES-SHA256SUMS --repo "$GITHUB_REPOSITORY"
+
+  delivery-npm-check:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/delivery/sdk-assets-0.1.1'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify latest and install from npm
+        run: |
+          set -eu
+          for package in protocol harness-sdk client-sdk; do
+            test "$(npm view "@duya-ai/$package" dist-tags.latest)" = 0.1.1
+          done
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          npm install --ignore-scripts --no-audit --no-fund @duya-ai/protocol@latest @duya-ai/harness-sdk@latest @duya-ai/client-sdk@latest
+          node --input-type=module -e 'for (const p of ["@duya-ai/protocol", "@duya-ai/harness-sdk", "@duya-ai/client-sdk"]) { await import(p); console.log("Imported", p); }'
