@@ -49,13 +49,13 @@ function checkLock() {
     ".github/preview-ci/package.mjs",
     ".github/preview-ci/preview-lock.json",
     ".github/preview-ci/seal.mjs",
-    ".github/workflows/preview-3407379-package.yml",
+    ".github/workflows/preview-70d6c6a-package.yml",
   ];
   const actualControlPaths = read("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD^", "HEAD"], control);
   assert.deepEqual(actualControlPaths.split(/\r?\n/).sort(), expectedControlPaths);
   assert.equal(lock.schema, 1);
   assert.equal(lock.repo, "lava-chen/duya");
-  for (const name of ["commit", "tree", "previewParent", "publicMain"]) assert.match(lock[name], hexOID);
+  for (const name of ["commit", "tree", "sourceParent", "previewParent", "publicMain"]) assert.match(lock[name], hexOID);
   for (const name of ["cargoLock", "npmLock"]) assert.match(lock[name], sha);
   for (const name of ["version", "node", "rust"]) assert.match(lock[name], /^\d+\.\d+\.\d+$/);
   for (const arch of ["x64", "arm64"]) {
@@ -119,6 +119,12 @@ function pinWindowsCompiler(arch, root) {
   return known.triple;
 }
 
+function checkProductSource(root) {
+  checkSource(root);
+  assert.equal(read("git", ["show", "-s", "--format=%P", "HEAD"], root), lock.sourceParent);
+  assert.equal(read("git", ["show", "-s", "--format=%P", lock.sourceParent], root), lock.previewParent + " " + lock.publicMain);
+}
+
 async function packageLane() {
   const platform = process.env.BUILD_PLATFORM;
   const arch = process.env.BUILD_ARCH;
@@ -134,8 +140,7 @@ async function packageLane() {
   const cli = path.join(temp, "duya-cli");
   const native = path.join(temp, "duya-preview-native");
   for (const dest of [assets, target, cli, native]) assert(!fs.existsSync(dest), "Expected new scratch path: " + dest);
-  checkSource(root);
-  assert.equal(read("git", ["show", "-s", "--format=%P", "HEAD"], root), lock.previewParent + " " + lock.publicMain);
+  checkProductSource(root);
   for (const app of ["desktop", "cli"]) {
     assert.equal(json(path.join(root, "apps", app, "package.json")).version, lock.version);
   }
@@ -266,6 +271,7 @@ switch (process.argv[2]) {
   case "plan":
     fs.appendFileSync(process.env.GITHUB_OUTPUT, "product=" + lock.commit + "\nnode=" + lock.node + "\n");
     break;
+  case "verify-source": checkProductSource(path.resolve(control, "../product")); break;
   case "package": await packageLane(); break;
-  default: throw new Error("Expected plan or package");
+  default: throw new Error("Expected plan, verify-source, or package");
 }
