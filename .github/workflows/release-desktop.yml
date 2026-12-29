@@ -98,3 +98,37 @@ jobs:
             apps/desktop/dist-electron/bin/kernel-candidate.json
           if-no-files-found: error
           retention-days: 7
+
+  draft:
+    if: github.event_name == 'push'
+    needs: candidate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-candidate-*
+          path: candidates
+      - name: Verify release inventory and stage a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#desktop/v}"
+          mkdir staging
+          for target in linux-x64 darwin-arm64 darwin-x64; do
+            dir="candidates/desktop-candidate-$target"
+            jq -e --arg sha "$GITHUB_SHA" --arg target "$target" \
+              '.sourceCommit == $sha and (.platform + "-" + .arch) == $target' \
+              "$dir/dist-electron/bin/kernel-candidate.json"
+            if [[ "$target" == linux-* ]]; then
+              cp "$dir/release/DUYA-$version-amd64.deb" "$dir/release/DUYA-$version-x86_64.rpm" staging/
+            else
+              cp "$dir/release/DUYA-$version-${target#darwin-}."{zip,dmg} staging/
+            fi
+          done
+          cd staging
+          sha256sum DUYA-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+            --verify-tag --title "Duya Desktop $version" DUYA-* SHA256SUMS

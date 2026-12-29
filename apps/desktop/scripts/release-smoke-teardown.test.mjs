@@ -72,3 +72,25 @@ test("Linux smoke rejects a real nonzero exit and preserves profile until outer 
   }), /did not close cleanly.*exit=13/);
   assert.equal(child.listenerCount("close"), 0);
 });
+
+test("a retained inspector descriptor does not hide a clean exit with drained output", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const child = Object.assign(new EventEmitter(), {
+    exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
+  });
+  let cleaned = false;
+  await finishReleaseSmoke({
+    app: { process: () => child },
+    requestQuit() {
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      child.stdout.end();
+      setImmediate(() => child.stderr.end("last line"));
+    },
+    removeProfile() { cleaned = child.stderr.readableEnded; },
+    log() {},
+  });
+  assert.ok(cleaned);
+  assert.equal(child.listenerCount("exit"), 0);
+});

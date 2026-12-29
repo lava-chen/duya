@@ -29,26 +29,33 @@ export async function finishReleaseSmoke({
       if (child.exitCode !== null || child.signalCode !== null) {
         throw new Error(`Electron exited before the shutdown request:${details()}`);
       }
-      let onClose;
+      // Playwright may retain extra IPC descriptors after Electron exits.
+      // Observe the child and both output streams independently of those handles.
+      const cleanup = [];
+      function observe(emitter, event) {
+        return new Promise(resolve => {
+          const done = () => resolve();
+          emitter.once(event, done);
+          cleanup.push(() => emitter.off(event, done));
+        });
+      }
       try {
         await phase("Electron graceful process shutdown", async () => {
-          const closed = new Promise((resolve, reject) => {
-            onClose = (code, signal) => {
-              log(`TEARDOWN: owned process close event${details()}`);
-              if (code !== 0 || signal !== null || !child.stdout?.readableEnded || !child.stderr?.readableEnded) {
-                reject(new Error(`Electron process or pipes did not close cleanly:${details()}`));
-              } else {
-                resolve();
-              }
-            };
-            child.once("close", onClose);
+          const drained = [child.stdout, child.stderr].map(stream => {
+            if (!stream) throw new Error("Missing Electron output stream");
+            if (stream.readableEnded) return Promise.resolve();
+            const ended = observe(stream, "end");
+            stream.resume();
+            return ended;
           });
-          await Promise.all([closed, Promise.resolve().then(requestQuit).then(() => {
-            log("TEARDOWN: quit request callback completed");
-          })]);
+          await Promise.all([observe(child, "exit"), ...drained, Promise.resolve().then(requestQuit)]);
+          if (child.exitCode !== 0 || child.signalCode !== null ||
+              !child.stdout.readableEnded || !child.stderr.readableEnded) {
+            throw new Error(`Electron process or pipes did not close cleanly:${details()}`);
+          }
         }, details);
       } finally {
-        if (onClose) child.off("close", onClose);
+        for (const remove of cleanup) remove();
       }
     } else {
       await phase("Playwright Electron close", () => app.close(), details);
