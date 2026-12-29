@@ -215,7 +215,7 @@ jobs:
           packages-dir: sdk/python/dist/
 
   sdk-archives:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/delivery/sdk-assets-0.1.1'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -251,7 +251,7 @@ jobs:
             --title "Duya TypeScript SDKs $VERSION" "$RUNNER_TEMP/sdk/"*
 
   delivery-assets:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/delivery/sdk-assets-0.1.1'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/delivery/sdk-assets-0.1.1' && inputs.sdk_version == 'upload'
     runs-on: ubuntu-latest
     permissions:
       contents: write
