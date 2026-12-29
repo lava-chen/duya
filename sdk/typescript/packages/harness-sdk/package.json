@@ -1,6 +1,6 @@
 {
   "name": "@duya-ai/harness-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Low-level TypeScript SDK for Duya Kernel harness processes.",
   "license": "MIT",
   "repository": {
@@ -46,7 +46,7 @@
     }
   },
   "dependencies": {
-    "@duya-ai/protocol": "^0.1.0"
+    "@duya-ai/protocol": "^0.1.1"
   },
   "scripts": {
     "build": "tsc --project tsconfig.build.json",
