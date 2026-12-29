@@ -1,0 +1,98 @@
+name: Linux candidate recheck
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: Candidate ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, platform: linux, arch: x64}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: desktop/v0.1.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pin source and build native Kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "desktop/v$(node -p 'require("./apps/desktop/package.json").version')"
+          fi
+          test "$(git rev-parse HEAD)" = "81a5628423309ec42a622371c972340292e31469"
+          test -z "$(git status --porcelain=v1)"
+          echo "DUYA_CANDIDATE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "DUYA_CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          cargo build --manifest-path kernel/Cargo.toml --locked --release -p kerneld --bin duya-kerneld
+      - name: Install Linux packaging tools
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap rpm cpio xvfb xauth
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - name: Build and stage candidate
+        env:
+          CSC_LINK: ${{ matrix.platform == 'darwin' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.platform == 'darwin' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ matrix.platform == 'darwin' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.platform == 'darwin' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.platform == 'darwin' && secrets.APPLE_TEAM_ID || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CSC_LINK" ]]; then unset CSC_LINK CSC_KEY_PASSWORD; fi
+          npm run -w @duya/desktop build
+          node apps/desktop/scripts/check-shell.mjs
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}'
+          if [ '${{ matrix.platform }}' = darwin ]; then
+            npm run -w @duya/desktop package:built -- --mac dmg zip '--${{ matrix.arch }}' --publish never
+            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch '${{ matrix.arch }}'
+          else
+            npm run -w @duya/desktop package:built -- --linux deb rpm '--${{ matrix.arch }}' --publish never
+            node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux --arch '${{ matrix.arch }}'
+          fi
+      - name: Launch packaged Desktop and embedded Kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            test -s "apps/desktop/release/DUYA-$version-${{ matrix.arch }}.zip"
+            bash apps/desktop/scripts/check-macos-dmg.sh "apps/desktop/release/DUYA-$version-${{ matrix.arch }}.dmg" "${{ matrix.arch }}"
+          else
+            test -s apps/desktop/release/*.deb
+            test -s apps/desktop/release/*.rpm
+            printf "\nprocess.exit(0);\n" >> apps/desktop/scripts/smoke-release-preflight.mjs
+            timeout 180s xvfb-run -a node apps/desktop/scripts/smoke-release-preflight.mjs apps/desktop/release/linux-unpacked/duya
+          fi
+      - name: Upload candidate packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-recheck-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.rpm
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/dist-electron/bin/kernel-candidate.json
+          if-no-files-found: error
+          retention-days: 7
