@@ -7,3 +7,20 @@ Run on the exact staged candidate pinned by the trusted receipt and check the re
 - Linux x64 and ARM64: run `bash scripts/check-linux-release-signature.sh <SHA256SUMS> <SHA256SUMS.sig> <trusted-keyring> <pinned-signing-key-fingerprint>` and independently verify the pinned receipt and every actual candidate file. The keyring and pin must come from trusted release configuration, not from the artifact download. This is detached checksum-list provenance, not RPM or apt repository signing; never advertise repository trust until repository signing is separately verified.
 
 Do not mark any unavailable signature, timestamp, Gatekeeper, or native platform check as passed.
+
+## RPM release key
+
+The Duya RPM public key is in `resources/keys/DUYA-RPM-GPG-KEY.asc`.
+Its fingerprint is `D036 8A88 658B 1D9B AE04 47DB 7A31 8418 FC72 F17A`.
+Verify this fingerprint through a trusted independent channel before importing the key.
+
+```sh
+gpg --show-keys --fingerprint DUYA-RPM-GPG-KEY.asc
+sudo rpm --import DUYA-RPM-GPG-KEY.asc
+rpm -Kv DUYA-<version>-x86_64.rpm
+```
+
+Confirm the output identifies a valid signature from this key. A digest-only
+result is not a signature. The key does not sign packages automatically, and
+Desktop 0.1.1 RPM was released unsigned. RPM signature verification is separate
+from detached checksum-list verification and native installation tests.
