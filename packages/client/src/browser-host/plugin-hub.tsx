@@ -263,7 +263,13 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, loca
     setHarnessError("");
     setHarnessInstalling(true);
     try {
-      await localHarnesses.install(harnessInspection.sourceDir);
+      const result = await localHarnesses.install(harnessInspection.sourceDir);
+      if (result.registered.includes(harnessInspection.harnessName)) {
+        setDetail({ type: "plugins", id: result.id });
+      } else {
+        setHarnessError(t("Installed, but the Kernel did not register this Harness. Reconnect and check its dependencies.",
+          "已安装，但内核未注册此 Harness。请重新连接并检查依赖。"));
+      }
       setHarnessInspection(undefined);
       refresh();
     } catch (cause) {
@@ -449,7 +455,6 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, loca
 
   return <PluginHubList title={t("Plugin Hub", "插件中心")} controlsHidden={category === "marketplace" && marketDetail} toolbar={<>
     <PluginHubSearch label={category === "marketplace" ? t("Search the marketplace", "搜索插件市场") : category === "skills" ? t("Search skills", "搜索技能") : t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
-    {category === "harnesses" && localHarnessManager}
     {category === "marketplace" ? <Button className="duya-hub-primary" onClick={() => setMarketRevision(value => value + 1)}>
       <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}</Button>
     : category === "mcp" || category === "apps" ? <Button className="duya-hub-primary" disabled={!connected || (category === "mcp" && !mcp && !mcpError)}
@@ -511,6 +516,10 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, loca
       revision={marketRevision} canInstall={marketplaceCanInstall} onInstalled={refresh} onDetail={setMarketDetail}
       remoteMcp={connected ? remoteMcp : undefined} mcpNeedsConnection={remoteMcpNeedsConnection} mcpRevision={mcpRevision} onMcpChanged={refreshMcp} />}
     {pluginCategory && <>
+      {category === "harnesses" && localHarnessManager && <details>
+        <summary>{t("Advanced installation with native App approval", "高级安装与原生应用授权")}</summary>
+        {localHarnessManager}
+      </details>}
       {harnessError && !harnessInspection && <p className="duya-hub-empty" role="alert">{harnessError}</p>}
       {grouping === "source"
         ? [group("builtin", sourceLabel("builtin"), visiblePlugins.filter(item => item.builtin), pluginRow),
@@ -628,6 +637,10 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, loca
     </Dialog>}
     {harnessInspection && <Dialog title={t("Trust & install local Harness", "信任并安装本地 Harness")}
       onClose={closeHarnessDialog} closeDisabled={harnessInstalling}>
+      <p className="duya-settings-description">{t(
+        "This runs local Node.js code. Only install code you trust. Installing the same ID replaces the previous version.",
+        "此 Harness 会在本机运行 Node.js 代码。请只安装可信代码。安装相同标识符会替换原版本。",
+      )}</p>
       {harnessInspection.description && <p className="duya-settings-description">{harnessInspection.description}</p>}
       <SettingsGroup>
         <SettingsRow title={t("Name", "名称")} control={<span className="duya-settings-value">{harnessInspection.name}</span>} />

@@ -194,6 +194,7 @@ describe("desktopLocalHarnesses", () => {
         bundledPluginDirs: ["/opt/extra-plugins"],
         sourceDir: "/tmp/demo-pkg",
         trust: true,
+        approvedIntegrity: inspected.integrity,
         nodeProgram: "/usr/bin/node",
         nodeEnv: {},
       }),
@@ -212,6 +213,8 @@ describe("desktopLocalHarnesses", () => {
       expect.objectContaining({ id: "community:demo" }),
     );
 
+    await expect(controller.install("/tmp/demo-pkg")).rejects.toThrow(/review/i);
+    await controller.inspect("/tmp/demo-pkg");
     // When the local socket is absent, install still succeeds without a Kernel client.
     connectClient.mockRejectedValueOnce(Object.assign(new Error("no socket"), { code: "ENOENT" }));
     await controller.install("/tmp/demo-pkg");

@@ -1,6 +1,9 @@
 import { connectClient, type KernelClient } from "@duya-ai/client-sdk";
 import { ensureModelProviders, loadModelProfiles } from "@duya/client/host";
 import {
+  discoverLocalPlugins,
+  localHarnessDirectoryName,
+  resolveLocalHarnesses,
   inspectHarnessInstallCandidate,
   installLocalHarness,
   setLocalHarnessEnabled,
@@ -100,6 +103,7 @@ export function desktopLocalHarnesses(
   let pendingBootstrap: Promise<SyncLocalHarnessesResult> | undefined;
   let pendingSocket: string | undefined;
   let generation = 0;
+  let reviewed: LocalHarnessInspection | undefined;
 
   function applyMutationTemplates(result: LocalHarnessMutationResult): void {
     for (const name of result.unregistered) registeredTemplates.delete(name);
@@ -202,20 +206,27 @@ export function desktopLocalHarnesses(
     })();
     pendingBootstrap = task;
     pendingSocket = socketPath;
-    void task.finally(() => {
+    const clearPending = () => {
       if (pendingBootstrap === task) {
         pendingBootstrap = undefined;
         pendingSocket = undefined;
       }
-    });
+    };
+    // Do not leave a rejected promise from finally() unobserved.
+    void task.then(clearPending, clearPending);
     return task;
   }
 
   async function inspect(sourceDir: string): Promise<LocalHarnessInspection> {
-    return manager.inspectHarnessInstallCandidate(sourceDir);
+    reviewed = undefined;
+    reviewed = manager.inspectHarnessInstallCandidate(sourceDir);
+    return reviewed;
   }
 
   async function install(sourceDir: string): Promise<LocalHarnessMutationResult> {
+    const approval = reviewed;
+    if (!approval || approval.sourceDir !== sourceDir) throw new Error("Review this Harness folder before installing.");
+    reviewed = undefined;
     const dataDir = kernel.localPluginDataDir();
     return withOptionalClient(async (client) => {
       const result = await manager.installLocalHarness({
@@ -223,6 +234,7 @@ export function desktopLocalHarnesses(
         bundledPluginDirs,
         sourceDir,
         trust: true,
+        approvedIntegrity: approval.integrity,
         client: client ? toRegistryClient(client) : undefined,
         nodeProgram: runtime.program,
         nodeEnv: runtime.env,
@@ -270,7 +282,23 @@ export function desktopLocalHarnesses(
     return syncOnSocket(socketPath, generation);
   }
 
+  function resolveInstalled(harnessName: string): LocalHarnessInspection | undefined {
+    const dataDir = kernel.localPluginDataDir();
+    const options = { dataDir, bundledPluginDirs };
+    const { agents, plugins, workers } = resolveLocalHarnesses(options);
+    const matches = agents.filter(agent => agent.name === harnessName);
+    if (matches.length !== 1 || workers.some(worker => worker.name === harnessName)) return undefined;
+    const id = matches[0]!.pluginId;
+    const directory = join(dataDir, "plugins", localHarnessDirectoryName(id));
+    if (!plugins.some(p => p.source === "user" && p.manifest.id === id && p.pluginDir === directory)) return undefined;
+    const candidate = manager.inspectHarnessInstallCandidate(directory);
+    if (candidate.id !== id || candidate.harnessName !== harnessName) return undefined;
+    const { config } = discoverLocalPlugins(options);
+    return config.trusted?.includes(candidate.approval) ? candidate : undefined;
+  }
+
   function reset(): void {
+    reviewed = undefined;
     generation += 1;
     bootstrappedSocket = undefined;
     pendingBootstrap = undefined;
@@ -280,6 +308,7 @@ export function desktopLocalHarnesses(
 
   return {
     bootstrap,
+    resolveInstalled,
     inspect,
     install,
     uninstall,

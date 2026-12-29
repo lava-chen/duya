@@ -3,6 +3,8 @@ import type { desktopPluginServices } from "./memory-service";
 import type { CreateSessionInput } from "@duya/plugin/session";
 import { desktopModelCatalog, mountPersistedModelProfile } from "@duya/client/host";
 import { connectClient } from "@duya-ai/client-sdk";
+import { createLocalWorkspaceBinding, DuyaSessionClient } from "@duya/client";
+import { createGenericHarnessSession } from "./generic-harness-session";
 import { createMarketplaceService } from "@duya/plugin/node";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
 import { lstatSync } from "node:fs";
@@ -96,9 +98,34 @@ export function registerHostIpc(
   appHandle(ipc.installedAppOpen, (owner, id) => ownedApps.open(owner, id));
   appHandle(ipc.installedAppOp, (owner, action, handle, session, arg, data) =>
     ownedApps.invoke(owner, action, handle, session, arg, data));
-  handle(ipc.protectedSession, input => {
+  handle(ipc.protectedSession, async input => {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid session request.");
-    return services.createSession(input as CreateSessionInput);
+    const request = input as CreateSessionInput;
+    const secured = await services.createSession(request);
+    if (secured) return secured;
+    return createGenericHarnessSession(request, {
+      resolve: name => localHarnesses?.resolveInstalled(name),
+      workspace: cwd => createLocalWorkspaceBinding(cwd, "read_only"),
+      async confirm(harness) {
+        const endpoint = await kernel.getEndpoint();
+        if (endpoint.mode !== "embedded" || !endpoint.localConnectorHost) throw new Error("Local Harness model access requires the verified embedded Kernel.");
+        const win = current();
+        if (!win) return false;
+        const result = await dialog.showMessageBox(win, {
+          type: "question", buttons: ["Cancel", "Allow for this session"], defaultId: 0, cancelId: 0,
+          message: `Allow ${harness.name} to use the default model?`,
+          detail: "This session can send its conversation to your configured model provider.",
+        });
+        return result.response === 1;
+      },
+      async spawn(authorized) {
+        const endpoint = await kernel.getEndpoint();
+        if (endpoint.mode !== "embedded" || !endpoint.localConnectorHost) throw new Error("Local Kernel changed during authorization.");
+        const client = await connectClient(kernel.localSocketPath());
+        try { return await new DuyaSessionClient(client).createSession(authorized); }
+        finally { client.close(); }
+      },
+    });
   });
   const harnesses = createInstalledAppHarnesses(current, async () => {
     if (process.platform === "win32") throw new Error("Local Harnesses require a supported local Kernel.");
@@ -300,7 +327,7 @@ export function registerHostIpc(
       remote.restore();
       await localHarnesses?.bootstrap();
     }
-    return endpoint;    return endpoint;
+    return endpoint;
   });
   handle(ipc.restart, async () => {
     mountedProfiles.clear();

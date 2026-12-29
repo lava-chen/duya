@@ -69,6 +69,8 @@ export interface InstallLocalHarnessOptions {
   readonly bundledPluginDirs?: readonly string[];
   readonly sourceDir: string;
   readonly trust: boolean;
+  /** Pin interactive approval to the exact artifact shown before installation. */
+  readonly approvedIntegrity?: string;
   readonly client?: HarnessRegistryClient;
   readonly nodeProgram?: string;
   readonly nodeEnv?: Readonly<Record<string, string>>;
@@ -287,6 +289,9 @@ export async function installLocalHarness(
     bundledPluginDirs,
     async ({ root, work, backup, config, inventory }) => {
       const original = inspectHarnessInstallCandidate(options.sourceDir);
+      if (options.approvedIntegrity !== undefined && options.approvedIntegrity !== original.integrity) {
+        throw new Error("Harness changed after review. Select the folder again to review the new version.");
+      }
       const staged = path.join(work, "artifact");
       await cp(original.sourceDir, staged, { recursive: true, force: false, errorOnExist: true });
       const candidate = inspectHarnessInstallCandidate(staged);

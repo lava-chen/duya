@@ -5,6 +5,13 @@ const main = new URL("../src/main/", import.meta.url);
 // Explicit allowlist for the current native shell. Keep policy in client/harness
 // packages and review each new privileged import or IPC channel deliberately.
 const allowedImports = {
+  "bundled-harnesses.ts": ["@duya-ai/client-sdk/ws", "@duya/plugin", "@duya/plugin/node"],
+  "generic-harness-session.ts": ["@duya/plugin/node", "@duya/plugin/session"],
+  "installed-app-ipc.ts": ["@duya-ai/client-sdk/app", "@duya-ai/protocol"],
+  "linux-app-control.ts": ["@duya-ai/client-sdk/app", "@duya-ai/protocol", "@duya/client/host"],
+  "local-harness.ts": ["@duya/client/host"],
+  "packaged-profile.ts": [],
+  "provider-worker-launch.ts": [],
   "coding-artifact-actions.ts": ["@duya-ai/client-sdk/ws"],
   "coding-permissions.ts": ["@duya/agent-coding/permissions"],
   "coding-session-git.ts": ["@duya-ai/client-sdk/ws", "@duya-ai/protocol", "@duya/plugin/session"],
@@ -16,10 +23,12 @@ const allowedImports = {
   "index.ts": [],
   "ipc.ts": [
     "@duya-ai/client-sdk", "@duya-ai/client-sdk/models", "@duya/agent-coding/duya-plugin.json",
-    "@duya/agent-coordinator/duya-plugin.json", "@duya/client/host", "@duya/plugin",
+    "@duya/agent-coordinator/duya-plugin.json", "@duya/agent-dreaming/duya-plugin.json",
+    "@duya/agent-live/duya-plugin.json", "@duya/agent-notebook/duya-plugin.json",
+    "@duya/client", "@duya/client/host", "@duya/plugin",
     "@duya/plugin/node", "@duya/plugin/session",
   ],
-  "kernel-host.ts": [],
+  "kernel-host.ts": ["@duya-ai/protocol"],
   "local-harnesses.ts": ["@duya-ai/client-sdk", "@duya/client/host", "@duya/plugin/node"],
   "memory-evidence.ts": ["@duya-ai/protocol", "@duya/agent-dreaming/session-evidence", "@duya/client/host"],
   "memory-service.ts": [
@@ -54,9 +63,12 @@ for (const [name, allowed] of Object.entries(allowedImports)) {
 const bridge = fs.readFileSync(new URL("../src/shared/ipc-contract.ts", import.meta.url), "utf8");
 const declarations = bridge.slice(bridge.indexOf("export const ipc ="));
 const channels = [...declarations.matchAll(/["']([\w-]+:[\w-]+)["']/g)].map(match => match[1]).sort();
+assert.equal(new Set(channels).size, channels.length, "IPC channels must be unique");
 assert.deepEqual(channels, [
   "app:getMeta", "app:menuAction", "app:setThemeSource", "dialog:pickDirectory",
-  "harnesses:inspect", "harnesses:install", "harnesses:setEnabled", "harnesses:sync", "harnesses:uninstall",
+  "harnesses:inspect", "harnesses:install", "harnesses:installWithDialog", "harnesses:list",
+  "harnesses:mutate", "harnesses:setEnabled", "harnesses:sync", "harnesses:uninstall",
+  "installed-app:op", "installed-app:open",
   "kernel:getEndpoint", "kernel:restart",
   "marketplace:install", "marketplace:list", "marketplace:listSkills", "marketplace:readSkill", "marketplace:skillMounts",
   "models:activate", "models:capabilities", "models:catalog", "models:enabled",

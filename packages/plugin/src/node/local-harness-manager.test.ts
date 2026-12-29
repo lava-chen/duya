@@ -188,6 +188,15 @@ describe("inspectHarnessInstallCandidate", () => {
 });
 
 describe("installLocalHarness, setLocalHarnessEnabled, uninstallLocalHarness", () => {
+  it("rejects changed code between review and installation", async () => {
+    const dataDir = makeTempDir("lh-data-");
+    const sourceDir = writeArtifact(path.join(makeTempDir("lh-src-"), "plugin"), baseManifest());
+    const { integrity } = inspectHarnessInstallCandidate(sourceDir);
+    writeFileSync(path.join(sourceDir, "dist/index.js"), "export const changed = true;");
+    await expect(installLocalHarness({ dataDir, sourceDir, trust: true, approvedIntegrity: integrity }))
+      .rejects.toThrow(/changed after review/);
+  });
+
   it("requires explicit trust approval before installing", async () => {
     const dataDir = makeTempDir("lh-data-");
     const artifactDir = writeArtifact(path.join(makeTempDir("lh-src-"), "plugin"), baseManifest());

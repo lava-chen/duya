@@ -92,7 +92,7 @@ export const ipc = {
   remoteMcpReconnect: "remote-mcp:reconnect", remoteMcpDisconnect: "remote-mcp:disconnect",
   pluginService: "plugins:service", protectedSession: "sessions:protectedCreate",
   installedAppOpen: "installed-app:open", installedAppOp: "installed-app:op",
-  harnessList: "harnesses:list", harnessInstall: "harnesses:install", harnessMutate: "harnesses:mutate",
+  harnessList: "harnesses:list", harnessInstall: "harnesses:installWithDialog", harnessMutate: "harnesses:mutate",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
   modelCatalog: "models:catalog", modelCapabilities: "models:capabilities", modelEnabled: "models:enabled", modelActivate: "models:activate",
   marketplaceSkillMounts: "marketplace:skillMounts",
