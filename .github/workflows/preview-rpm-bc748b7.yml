@@ -1,7 +1,7 @@
 name: Duya isolated preview RPM - encrypted staging
 on:
   push:
-    branches: ['preview-ci/bc748b7-rpm-isolated']
+    branches: ['preview-ci/bc748b7-rpm-isolated-v2']
 permissions:
   contents: read
 concurrency:

@@ -16,7 +16,6 @@ const save = (file, object) => fs.writeFileSync(file, JSON.stringify(object, nul
 const isFile = file => { try { return fs.lstatSync(file).isFile(); } catch { return false; } };
 const requireFile = file => assert(isFile(file) && fs.statSync(file).size > 0, "Missing or empty file: " + file);
 const makeNew = dir => fs.mkdirSync(dir);
-const opts = cwd => ({ cwd, env: process.env, stdio: "pipe", encoding: "utf8", windowsHide: true });
 const run = (program, args, cwd) => {
   const label = path.basename(program);
   // Child output is not public evidence. Do not echo arbitrary toolchain output.
@@ -24,7 +23,7 @@ const run = (program, args, cwd) => {
   if (out.error) throw new Error("Could not launch build tool: " + label);
   assert.equal(out.status, 0, label + " failed (exit=" + (out.status ?? out.signal) + ")");
 };
-const read = (program, args, cwd) => execFileSync(program, args, opts(cwd)).trim();
+const read = (program, args, cwd) => execFileSync(program, args, { cwd, env: process.env, stdio: "pipe", encoding: "utf8", windowsHide: true }).trim();
 
 function checkLock() {
   assert.equal(process.env.GITHUB_REPOSITORY, "lava-chen/duya");
@@ -114,9 +113,10 @@ async function packageLane() {
   run("cargo", ["+" + lock.rust, "build", "--manifest-path", "kernel/Cargo.toml", "--locked",
     "--release", "--target-dir", target, "-p", "kerneld", "--bin", "duya-kerneld"], root);
   checkSource(root);
+  const kernelSource = path.join(target, "release", "duya-kerneld");
   const daemon = path.join(native, "duya-kerneld");
   const kernel = await import(pathToFileURL(path.join(root, "scripts/native-kernel-candidate.mjs")).href);
-  const kernelReceipt = await kernel.stageCandidateKernel({ root, source: path.join(binaryFolder, binary),
+  const kernelReceipt = await kernel.stageCandidateKernel({ root, source: kernelSource,
     output: native, platform, arch, commit: lock.commit, tree: lock.tree });
   node("apps/desktop/scripts/stage-kernel-binary.mjs", "--source", daemon, "--platform", platform, "--arch", arch);
   node("apps/desktop/scripts/stage-bundled-coding.mjs");
