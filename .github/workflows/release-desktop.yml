@@ -153,7 +153,7 @@ jobs:
           tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/desktop/v0.1.1" --jq 'select(.object.type == "commit") | .object.sha')
           test "$tag_sha" = "$EXPECTED_SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MAC_RUN" | jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "desktop/v0.1.1" and .event == "push" and .path == ".github/workflows/release-desktop.yml"'
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN" | jq -e '.head_sha == "31b90424518a01e3229c026b680e4b7bae40032b" and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN" | jq -e '.head_sha == "31b90424518a01e3229c026b680e4b7bae40032b" and .path == ".github/workflows/linux-candidate-recheck.yml" and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
           for pair in "$MAC_RUN:Candidate darwin-arm64" "$MAC_RUN:Candidate darwin-x64" "$LINUX_RUN:Candidate linux-x64"; do
             run=${pair%%:*}; job=${pair#*:}
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -e --arg job "$job" '[.jobs[] | select(.name == $job and .status == "completed" and .conclusion == "success")] | length == 1'
