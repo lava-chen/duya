@@ -1,5 +1,6 @@
 param(
-  [switch] $Uninstall
+  [switch] $Uninstall,
+  [switch] $NoPathUpdate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +14,7 @@ $releasesDir = Join-Path $installDir 'releases'
 
 if ($Uninstall) {
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if ($userPath) {
+  if (-not $NoPathUpdate -and $userPath) {
     $updatedPath = (($userPath -split ';' | Where-Object { $_.TrimEnd('\') -ine $binDir.TrimEnd('\') }) -join ';')
     [Environment]::SetEnvironmentVariable('Path', $updatedPath, 'User')
   }
@@ -24,8 +25,44 @@ if ($Uninstall) {
   exit 0
 }
 
-if (-not [Environment]::Is64BitOperatingSystem) {
-  throw 'The DUYA CLI release currently supports Windows x64 only.'
+# Discover the native OS architecture, not the architecture of an emulated shell.
+try {
+  $nativeArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+}
+catch {
+  $nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
+  if (-not $nativeArchitecture) { $nativeArchitecture = $env:PROCESSOR_ARCHITECTURE }
+}
+$arch = switch ($nativeArchitecture) {
+  'X64' { 'x64'; break }
+  'AMD64' { 'x64'; break }
+  'Arm64' { 'arm64'; break }
+  default { throw "Unsupported Windows architecture '$nativeArchitecture'. Use native x64 or ARM64." }
+}
+
+function Assert-CliRuntime {
+  param([string] $PackageDirectory, [string] $ExpectedArch, [string] $ExpectedVersion)
+
+  $node = Join-Path $PackageDirectory 'runtime/node.exe'
+  $daemon = Join-Path $PackageDirectory 'runtime/duya-kerneld.exe'
+  $entry = Join-Path $PackageDirectory 'app/cli.cjs'
+  foreach ($file in @($node, $daemon, $entry)) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+      throw 'The Windows CLI package is missing its Node, Kernel, or CLI entry point.'
+    }
+  }
+  $runtimeArch = & $node -p process.arch
+  if ($LASTEXITCODE -ne 0 -or ($runtimeArch | Out-String).Trim() -ne $ExpectedArch) {
+    throw "The bundled Node runtime does not match Windows $ExpectedArch."
+  }
+  $daemonVersion = & $daemon --version
+  if ($LASTEXITCODE -ne 0 -or ($daemonVersion | Out-String).Trim() -notmatch '^duya-kerneld \S+') {
+    throw 'The bundled Windows Kernel could not report its version.'
+  }
+  $cliVersion = & $node $entry --version
+  if ($LASTEXITCODE -ne 0 -or ($cliVersion | Out-String).Trim() -ne "Duya $ExpectedVersion") {
+    throw 'The bundled Windows CLI could not report the expected version.'
+  }
 }
 if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
   throw 'Windows tar.exe is required to extract the CLI package.'
@@ -41,11 +78,11 @@ if (-not $release) {
 }
 
 $version = $release.tag_name -replace '^cli/v', ''
-$assetName = "duya-cli-$version-win-x64.tar.gz"
+$assetName = "duya-cli-$version-win-$arch.tar.gz"
 $archiveAsset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
 $checksumAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
 if (-not $archiveAsset -or -not $checksumAsset) {
-  throw "CLI release $($release.tag_name) does not include a Windows x64 package yet. Windows installation will be available after a release publishes '$assetName'."
+  throw "CLI release $($release.tag_name) does not include a native Windows $arch package yet. Windows installation will be available after a release publishes '$assetName'."
 }
 
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
@@ -76,39 +113,36 @@ try {
   if ((Get-Content -LiteralPath (Join-Path $packageDir 'VERSION') -Raw).Trim() -ne $version) {
     throw 'The CLI package version does not match its release tag.'
   }
-  $runtime = Join-Path $packageDir 'runtime/node.exe'
-  $cli = Join-Path $packageDir 'app/cli.cjs'
-  if (-not (Test-Path -LiteralPath $runtime -PathType Leaf) -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) {
-    throw 'The Windows CLI package is missing runtime/node.exe or app/cli.cjs.'
-  }
+  Assert-CliRuntime -PackageDirectory $packageDir -ExpectedArch $arch -ExpectedVersion $version
 
   New-Item -ItemType Directory -Path $releasesDir, $binDir -Force | Out-Null
   $versionDir = Join-Path $releasesDir $version
   if (Test-Path -LiteralPath $versionDir) {
-    $existingRuntime = Join-Path $versionDir 'runtime/node.exe'
-    $existingCli = Join-Path $versionDir 'app/cli.cjs'
-    if (-not (Test-Path -LiteralPath $existingRuntime -PathType Leaf) -or -not (Test-Path -LiteralPath $existingCli -PathType Leaf)) {
-      Remove-Item -LiteralPath $versionDir -Recurse -Force
-    }
+    # Never remove an existing version or change PATH on an invalid update.
+    Assert-CliRuntime -PackageDirectory $versionDir -ExpectedArch $arch -ExpectedVersion $version
   }
-  if (-not (Test-Path -LiteralPath $versionDir)) {
+  else {
     Move-Item -LiteralPath $packageDir -Destination $versionDir
   }
   $cmd = "@echo off`r`nset DUYA_CLI_VERSION=$version`r`n`"%~dp0..\releases\$version\runtime\node.exe`" `"%~dp0..\releases\$version\app\cli.cjs`" %*`r`n"
   Set-Content -LiteralPath (Join-Path $binDir 'duya.cmd') -Value $cmd -Encoding Ascii
 
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  $pathEntries = @($userPath -split ';' | Where-Object { $_ })
-  if (-not ($pathEntries | Where-Object { $_.TrimEnd('\') -ieq $binDir.TrimEnd('\') })) {
-    [Environment]::SetEnvironmentVariable('Path', ((@($pathEntries) + $binDir) -join ';'), 'User')
-  }
-  $currentPathHasBin = @($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $binDir.TrimEnd('\') }).Count -gt 0
-  if (-not $currentPathHasBin) {
-    $env:Path = "$binDir;$env:Path"
+  if (-not $NoPathUpdate) {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $pathEntries = @($userPath -split ';' | Where-Object { $_ })
+    if (-not ($pathEntries | Where-Object { $_.TrimEnd('\') -ieq $binDir.TrimEnd('\') })) {
+      [Environment]::SetEnvironmentVariable('Path', ((@($pathEntries) + $binDir) -join ';'), 'User')
+    }
+    $currentPathHasBin = @($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $binDir.TrimEnd('\') }).Count -gt 0
+    if (-not $currentPathHasBin) {
+      $env:Path = "$binDir;$env:Path"
+    }
   }
 
   Write-Host "DUYA CLI $version installed and verified."
-  Write-Host 'Open a new terminal if the duya command is not found.'
+  if (-not $NoPathUpdate) {
+    Write-Host 'Open a new terminal if the duya command is not found.'
+  }
   Write-Host 'To upgrade, rerun this installer. To uninstall, rerun it with -Uninstall.'
 }
 finally {

@@ -38,6 +38,8 @@ pub struct ActiveActorHandle {
     pub shutdown: CancellationToken,
     /// Cancellation tokens for all currently in-flight `invoke()` calls.
     pub in_flight_calls: DashMap<CallId, CancellationToken>,
+    /// Managed model calls additionally bind their cancellation to the granting lease.
+    pub managed_model_calls: DashMap<CallId, (GrantId, CancellationToken)>,
     /// Optional trap waiters for `on_trap = "wait"` invocations.
     pub trap_waiters: DashMap<TrapId, tokio::sync::oneshot::Sender<TrapDecision>>,
 }

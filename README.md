@@ -2,25 +2,12 @@
 
 **Duya is a local-first agent workbench powered by a Rust microkernel.** Desktop, CLI/TUI, and Web are clients; the official Coding Agent is a replaceable Harness. [MIT license](LICENSE).
 
-> **Current source vs. downloads:** The source on `master` runs agents through `duya-kerneld`. The older `v0.x` GitHub downloads are from the previous TypeScript Host generation, including the release labeled “Latest.” For a Kernel-based CLI, use the CLI prerelease below. [Version history and archived downloads](docs/release-history.md).
-
-## Install the CLI
-
-The [Duya CLI preview](https://github.com/lava-chen/duya/releases/tag/cli/v0.1.0-rc.1) is available for Linux and macOS on x64 and arm64. Windows is not part of this preview.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/lava-chen/duya/refs/tags/cli/v0.1.0-rc.1/apps/cli/install.sh -o duya-install.sh &&
-  sh duya-install.sh --version 0.1.0-rc.1
-duya --version
-```
-
-See the [installer guide](docs/cli-installer.md) for installation paths and troubleshooting. SDK packages below do not install the CLI or the Kernel daemon.
+> **Release status:** Duya is preparing its first stable Kernel-native release. The previous GitHub downloads and CLI preview have been retired. Use the [source quickstart](docs/quickstart.md) in the meantime. The SDK packages below remain separate from the Desktop and CLI installers.
 
 ## Start here
 
 | Goal | Guide |
 | --- | --- |
-| Install the CLI/TUI preview (Linux or macOS) | [CLI 0.1.0-rc.1](https://github.com/lava-chen/duya/releases/tag/cli%2Fv0.1.0-rc.1) · [Install alongside an existing copy](docs/clients.md#release-packages) |
 | Build from source and get a first reply | [Quickstart](docs/quickstart.md) |
 | Set up Desktop, TUI, or Web | [Client guide](docs/clients.md) |
 | Run a background Bash job or delegate to a child | [Coding task guide](docs/coding-tasks.md) |

@@ -9,6 +9,7 @@ import { isCodingTurnState } from "../turn-state.js";
 
 export * from "./projection.js";
 export * from "./commands.js";
+export { blockedMcpServers, CODING_SET_MCP_ACCESS } from "../permissions/types.js";
 export { validateCommandArgument };
 export type { AgentCommandDescriptor, PendingInteraction } from "../protocol.js";
 

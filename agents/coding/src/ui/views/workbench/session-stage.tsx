@@ -7,7 +7,7 @@ import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, Conversati
 import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { EmptyState } from "@duya/ui/workspace";
-import { getAgentCommands, getReasoningEffort, getSessionModelProfile, isSessionRunning, readPlanReview } from "../../../presentation/index.js";
+import { blockedMcpServers, CODING_SET_MCP_ACCESS, getAgentCommands, getReasoningEffort, getSessionModelProfile, isSessionRunning, readPlanReview } from "../../../presentation/index.js";
 import { BACKGROUND_TASKS_PANEL } from "../../extensions/panel-ids";
 import { projectSubagentTasks } from "../../../presentation/subagents.js";
 import type { UiShellRenderProps } from "../../extensions/types";

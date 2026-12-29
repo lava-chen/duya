@@ -12,6 +12,8 @@ mod workspace_files;
 mod workspace_review;
 pub mod server;
 pub mod state;
+#[cfg(windows)]
+pub mod windows_model_bridge;
 
 pub use host::{KernelHost, KernelHostConfig};
 #[cfg(unix)]

@@ -1,0 +1,61 @@
+param(
+  [Parameter(Mandatory)][string] $Installer,
+  [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string] $Architecture
+)
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $env:RUNNER_TEMP) {
+  throw 'This installer test requires a disposable GitHub-hosted Windows runner.'
+}
+if ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ine $Architecture) {
+  throw 'PowerShell architecture does not match the Windows installer being tested.'
+}
+$installerPath = (Resolve-Path -LiteralPath $Installer).Path
+$appRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$manifest = Get-Content -LiteralPath (Join-Path $appRoot 'package.json') -Raw | ConvertFrom-Json
+if ((Split-Path -Leaf $installerPath) -cne "DUYA.Setup.$($manifest.version).$Architecture.exe") {
+  throw 'Selected NSIS installer does not match the Desktop version and architecture.'
+}
+
+$root = Join-Path $env:RUNNER_TEMP ("duya nsis QA " + [guid]::NewGuid().ToString('N'))
+$install = Join-Path $root ("installed " + [char]0x6587)
+if (Test-Path -LiteralPath $install) { throw 'Expected a fresh install directory.' }
+
+function Invoke-OwnedInstaller {
+  param([string]$Path, [string]$Arguments)
+  $child = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
+  try {
+    if (-not $child.WaitForExit(120000)) {
+      # Stop exactly the child we created, not processes found by global name.
+      $child.Kill($true)
+      throw 'NSIS command timed out.'
+    }
+    if ($child.ExitCode -ne 0) { throw "NSIS command failed: $($child.ExitCode)" }
+  } finally {
+    $child.Dispose()
+  }
+}
+
+try {
+  New-Item -ItemType Directory -Path $root | Out-Null
+  # NSIS /D must be last; its value is the unquoted remainder of the command line.
+  Invoke-OwnedInstaller -Path $installerPath -Arguments "/S /D=$install"
+  $exe = Join-Path $install 'DUYA.exe'
+  $resources = Join-Path $install 'resources'
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw 'NSIS did not install DUYA.exe into the isolated destination.'
+  }
+  & node (Join-Path $PSScriptRoot 'verify-packaged-parity.mjs') --platform win32 --arch $Architecture --resources $resources
+  if ($LASTEXITCODE -ne 0) { throw 'Installed payload parity failed.' }
+  & (Join-Path $resources 'bin/duya-kerneld.exe') windows-provider-package-self-test
+  if ($LASTEXITCODE -ne 0) { throw 'Installed daemon rejected the packaged Windows provider runtime.' }
+  Write-Host 'PASS: native Windows NSIS clean install and installed payload parity.'
+  & node (Join-Path $PSScriptRoot 'smoke-release-preflight.mjs') $exe
+  if ($LASTEXITCODE -ne 0) { throw 'Installed Desktop/embedded Kernel launch failed.' }
+  & node (Join-Path $PSScriptRoot 'smoke-windows-coding.mjs') $exe
+  if ($LASTEXITCODE -ne 0) { throw 'Installed Desktop Coding/recovery probe failed.' }
+} finally {
+  if (Test-Path -LiteralPath $root) {
+    Remove-Item -LiteralPath $root -Recurse -Force
+  }
+}

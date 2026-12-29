@@ -1,0 +1,54 @@
+name: Intel Mac unpackaged Desktop session diagnostic
+
+on:
+  push:
+    branches: [test/desktop-admission-macos-x64-20261223]
+
+permissions:
+  contents: read
+
+jobs:
+  unpackaged-desktop:
+    if: github.ref == 'refs/heads/test/desktop-admission-macos-x64-20261223'
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          architecture: x64
+      - name: Confirm pinned checkout and native Intel runner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(uname -m)" = x86_64
+          node -e 'if (process.platform !== "darwin" || process.arch !== "x64") process.exit(1)'
+          test "$(/usr/sbin/sysctl -in sysctl.proc_translated)" != 1
+      - name: Install locked dependencies and test Coding new-chat behavior
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm exec --offline -- vitest run agents/coding/src/ui/new-chat.test.tsx
+      - name: Build Electron Desktop
+        run: |
+          set -euo pipefail
+          node node_modules/electron/install.js
+          npm run -w @duya/desktop build
+      - name: Build native Kernel
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path kernel/Cargo.toml --release -p kerneld --bin duya-kerneld
+      - name: Verify Desktop first reply and second turn after Kernel restart without packaging
+        run: |
+          set -euo pipefail
+          node apps/desktop/scripts/smoke-macos-admission.mjs kernel/target/release/duya-kerneld x64 full-session

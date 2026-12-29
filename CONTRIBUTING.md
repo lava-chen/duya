@@ -70,7 +70,9 @@ Releases are triggered by pushing version tags after bumping the matching produc
 - Python SDK: `python/v<version>` (`sdk/python/pyproject.toml`; publishes `duya-sdk` to PyPI; Python import: `duya_harness_sdk`)
 - Web: `web/v<version>` (`apps/web/package.json`)
 - Desktop: `desktop/v<version>` (`.github/workflows/release-desktop.yml`)
-- CLI: `cli/v<version>` (`.github/workflows/release-cli.yml`)
+The CLI workflow (`.github/workflows/release-cli.yml`) stages validated
+artifacts via pull request or manual dispatch. The CLI release tag namespace
+remains `cli/v<version>`, but pushing a tag no longer creates a public Release.
 
 ## License
 
