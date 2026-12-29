@@ -114,7 +114,8 @@ linux:
       Categories: Development;IDE;
       StartupWMClass: duya
   target:
-    - AppImage
+    # AppImage is blocked by guard-appimage-sandbox.cjs until its launcher
+    # preserves Electron sandboxing. Keep the default targets buildable.
     - deb
     - rpm
 

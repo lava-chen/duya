@@ -1,6 +1,7 @@
 name: Release Desktop
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'desktop/v*'
@@ -10,6 +11,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -131,3 +133,70 @@ jobs:
           path: |
             apps/desktop/release/
             apps/desktop/dist/
+
+  candidate:
+    if: github.event_name == 'workflow_dispatch'
+    name: Candidate ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, platform: linux, arch: x64}
+          - {os: macos-15, platform: darwin, arch: arm64}
+          - {os: macos-15-intel, platform: darwin, arch: x64}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pin source and build native Kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain=v1)"
+          echo "DUYA_CANDIDATE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "DUYA_CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          cargo build --manifest-path kernel/Cargo.toml --locked --release -p kerneld --bin duya-kerneld
+      - name: Install Linux packaging tools
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap rpm cpio
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - name: Build and stage candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run -w @duya/desktop build
+          node apps/desktop/scripts/check-shell.mjs
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}'
+          if [ '${{ matrix.platform }}' = darwin ]; then
+            npm run -w @duya/desktop package:built -- --mac dmg zip '--${{ matrix.arch }}' --publish never
+            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch '${{ matrix.arch }}'
+          else
+            npm run -w @duya/desktop package:built -- --linux deb rpm '--${{ matrix.arch }}' --publish never
+            node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux --arch '${{ matrix.arch }}'
+          fi
+      - name: Upload candidate packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-candidate-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.rpm
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/dist-electron/bin/kernel-candidate.json
+          if-no-files-found: error
+          retention-days: 7
