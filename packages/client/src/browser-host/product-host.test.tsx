@@ -145,3 +145,29 @@ it("opens an enabled standalone bundled workbench from the switcher without trea
   await screen.findByText("Memory workbench");
   expect(localStorage.getItem("duya.lastHarness")).toBe("coding");
 });
+
+it("keeps a blocked last Harness selected and shows its reason instead of falling back to Coding", async () => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+  localStorage.setItem("duya.lastHarness", "thirdparty.aurora");
+  const localHarnesses = {
+    list: vi.fn(async () => [{ id: "thirdparty.aurora", name: "Aurora Harness", version: "1.0.0", harnessName: "aurora-harness",
+      active: true, launchStatus: { ok: false as const, reason: "Harness bytes changed after trust approval or are no longer trusted." } }]),
+    install: vi.fn(), mutate: vi.fn(),
+  };
+  const call = vi.fn(async (operation: string) => {
+    if (operation === "config.plugins.list") return [{ id: "thirdparty.aurora", name: "Aurora Harness", version: "1.0.0",
+      enabled: true, view: true, harness: "aurora-harness" }];
+    if (operation === "config.plugins.preferences") return { disabled: [] };
+    return [];
+  });
+  const coding = { manifest: { id: "builtin:duya-coding", name: "Coding", agent: { harnessName: "duya-coding" } },
+    load: async () => ({ id: "builtin:duya-coding", name: "Coding", View: () => <p>Coding workbench</p> }) };
+  const view = render(<ProductHost target="desktop" connect={async () => ({
+    mode: "embedded", address: "fixture", kernel: { call, close: vi.fn() } as never,
+  })} bridge={{ openExternal: vi.fn() }} bundledPlugins={[coding]} localHarnesses={localHarnesses as never} />);
+  const alert = await screen.findByText(/Harness blocked:/);
+  expect(alert.textContent).toContain("Harness bytes changed after trust approval or are no longer trusted.");
+  expect(view.container.querySelector("[data-duya-shell]")).not.toHaveAttribute("data-active-plugin", "builtin:duya-coding");
+  expect(screen.queryByText("Coding workbench")).toBeNull();
+  expect(localStorage.getItem("duya.lastHarness")).toBe("thirdparty.aurora");
+});

@@ -14,6 +14,8 @@ import { packagedHarnessBootstrap } from "./bundled-harnesses";
 import type { desktopRemoteMcp } from "./remote-mcp";
 import { runDesktopMenuAction } from "./menu-actions";
 import { desktopLocalHarnesses } from "./local-harness";
+import type { LocalRegistrationScope } from "./local-harness-registration";
+import { desktopLocalHarnessRegistration } from "./local-harness-registration";
 import { desktopSkills } from "./skills";
 import { rendererUrl } from "./window";
 import { desktopCodingTitles } from "./coding-titles";
@@ -91,18 +93,34 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid session request.");
     return services.createSession(input as CreateSessionInput);
   });
-  const harnesses = desktopLocalHarnesses(current, async () => {
+  const localRegistration = desktopLocalHarnessRegistration();
+  const registrationScope = async (): Promise<LocalRegistrationScope> => {
     if (process.platform === "win32") throw new Error("Local Harnesses require a supported local Kernel.");
     const endpoint = await kernel.getEndpoint();
     if (!endpoint.localConnectorHost) throw new Error("Connect to a verified local Kernel first.");
     const socketPath = kernel.localSocketPath();
+    if (!socketPath) throw new Error("The verified local Kernel socket is not available yet.");
     // Ordinary operations remain available without an owned App channel.
     return { dataDir: kernel.localPluginDataDir(), socketPath, kernelEpoch: kernel.localAppKernelEpoch(), bundledPluginDirs: [],
       reservedPluginIds: [codingManifest.id, coordinatorManifest.id, dreamingManifest.id, notebookManifest.id, liveManifest.id] };
-  }, kernel.verifiedAppLauncher);
-  handle(ipc.harnessList, () => harnesses.list());
-  handle(ipc.harnessInstall, () => harnesses.install());
-  handle(ipc.harnessMutate, (action, id) => harnesses.mutate(action, id));
+  };
+  const harnesses = desktopLocalHarnesses(current, registrationScope, kernel.verifiedAppLauncher,
+    (scope, harnessName) => localRegistration.activeActorNames(scope, harnessName));
+  handle(ipc.harnessList, async () => {
+    const scope = await registrationScope();
+    return localRegistration.listStatus(scope);
+  });
+  const syncLocalRegistration = async (receipt: { id: string; message: string; runtimeWarning?: string } | null) => {
+    if (!receipt) return receipt;
+    try {
+      await localRegistration.sync(await registrationScope());
+      return receipt;
+    } catch (error) {
+      return { ...receipt, runtimeWarning: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  handle(ipc.harnessInstall, async () => syncLocalRegistration(await harnesses.install()));
+  handle(ipc.harnessMutate, async (action, id) => syncLocalRegistration(await harnesses.mutate(action, id)));
   let marketplace: (MarketplacePort & MarketplaceSkillsPort) | undefined;
   const localMarketplace = () => {
     const dataDir = kernel.localPluginDataDir();
@@ -262,6 +280,13 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
   });
   const endpointWithHarnessReadiness = async (endpoint: KernelEndpoint): Promise<KernelEndpoint> => {
     const ready = await bundledHarnesses.prepare(endpoint);
+    if (endpoint.localConnectorHost) {
+      try {
+        await localRegistration.sync(await registrationScope());
+      } catch {
+        // Registration status is reported per Harness by harnesses:list.
+      }
+    }
     return ready ? { ...endpoint, packagedLocalHarnessReady: true } : endpoint;
   };
   handle(ipc.endpoint, async () => {
@@ -274,6 +299,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     await services.stop();
     await remote.shutdown();
     bundledHarnesses.reset();
+    localRegistration.reset();
     try {
       return await endpointWithHarnessReadiness(await kernel.restart());
     }

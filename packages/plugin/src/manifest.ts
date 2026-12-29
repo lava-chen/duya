@@ -166,6 +166,8 @@ export const AgentManifestSchema = z.object({
     optionalArgs: z.record(z.string().min(1), z.array(z.string())).optional(),
   }),
   protocol: z.object({ id: z.string().min(1), traits: z.array(z.string().min(1)).optional() }),
+  /** Minimum Kernel wire protocol major version required by this Harness. */
+  minKernelProtocolVersion: z.string().regex(/^[1-9]\d*$/).optional(),
   /**
    * Optional trusted in-process module exporting this agent's host-side
    * `presentation` and `codec`. Loaded with the same integrity and trust gate

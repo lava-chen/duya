@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { connectClient } from "@duya-ai/client-sdk";
 import { PluginAppContributionSchema, isHarnessTemplateTrustTier, parsePluginUserConfig } from "@duya/plugin";
@@ -43,11 +43,32 @@ export function inspectLocalHarness(directory: string) {
   }
   return { id: manifest.id, name: manifest.name ?? manifest.id, version: manifest.version, integrity,
     protocol: agent.protocol.id, harnessName: agent.harnessName ?? agent.name,
+    minKernelProtocolVersion: agent.minKernelProtocolVersion,
     appCommands: app?.commands ?? [], appEvents: app?.events ?? [],
     models: agent.requires?.models ?? [], resources: agent.requires?.resources?.map(r => r.resource) ?? [] };
 }
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+
+/** Copy package bytes without following links; only regular files and directories belong in a Harness artifact. */
+async function copyArtifactTree(source: string, destination: string, createDestination = true): Promise<void> {
+  const root = await lstat(source);
+  if (!root.isDirectory()) throw new Error("Harness artifact root must be a directory.");
+  if (createDestination) await mkdir(destination, { mode: 0o700 });
+  for (const entry of await readdir(source, { withFileTypes: true })) {
+    const from = path.join(source, entry.name);
+    const to = path.join(destination, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`Harness artifact contains a symbolic link: ${entry.name}`);
+    if (entry.isDirectory()) {
+      await copyArtifactTree(from, to);
+    } else if (entry.isFile()) {
+      const info = await lstat(from);
+      await writeFile(to, await readFile(from), { flag: "wx", mode: info.mode & 0o777 });
+    } else {
+      throw new Error(`Harness artifact contains an unsupported file: ${entry.name}`);
+    }
+  }
+}
 
 async function withLocalHarnessLock<T>(dataDir: string, task: () => Promise<T>): Promise<T> {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
@@ -86,7 +107,7 @@ export async function mutateLocalHarness({ dataDir, bundledPluginDirs, socketPat
           const original = inspectLocalHarnessArtifact(source);
           if (original.integrity !== command.approvedIntegrity) throw new Error("Harness artifact changed after trust approval.");
           const staged = path.join(work, "artifact");
-          await cp(source, staged, { recursive: true, force: false, errorOnExist: true });
+          await copyArtifactTree(source, staged);
           const { manifest, integrity, approval } = inspectLocalHarnessArtifact(staged);
           if (integrity !== original.integrity) throw new Error("Harness artifact changed during installation.");
           const agent = manifest.agent!;
@@ -119,9 +140,11 @@ export async function mutateLocalHarness({ dataDir, bundledPluginDirs, socketPat
             await mkdir(destination, { mode: 0o700 });
             placed = true;
             for (const child of await readdir(staged)) {
-              await cp(path.join(staged, child), path.join(destination, child), {
-                recursive: true, force: false, errorOnExist: true,
-              });
+              const from = path.join(staged, child);
+              const to = path.join(destination, child);
+              const info = await lstat(from);
+              if (info.isDirectory()) await copyArtifactTree(from, to);
+              else await writeFile(to, await readFile(from), { flag: "wx", mode: info.mode & 0o777 });
             }
             if (inspectLocalHarnessArtifact(destination).integrity !== integrity) {
               throw new Error("Harness artifact changed while committing installation.");

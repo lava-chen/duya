@@ -13,7 +13,7 @@ import { SkillDetails, SkillRow, type SkillControls, type SkillPresentation, typ
 export type { SkillControls, SkillReference } from "./skill-hub";
 import type { WorkspaceSkill, workspaceSkillInventory } from "./workspace-skills";
 
-export const isLaunchablePlugin = (item: PluginItem) => item.enabled && Boolean(item.view);
+export const isLaunchablePlugin = (item: PluginItem) => item.enabled && Boolean(item.view) && item.launchStatus?.ok !== false;
 const previewLimit = 5;
 type Category = "plugins" | "harnesses" | "mcp" | "skills" | "marketplace";
 type Scope = "all" | "builtin" | "installed";
@@ -246,7 +246,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, loca
       </Button>}
     </div>;
   }
-  const pluginRow = (item: PluginItem) => <PluginHubItem key={item.id} title={item.name} description={category === "harnesses" ? item.harness : item.description}
+  const pluginRow = (item: PluginItem) => <PluginHubItem key={item.id} title={item.name} description={category === "harnesses" ? (item.launchStatus && !item.launchStatus.ok ? item.launchStatus.reason : item.harness) : item.description}
     status={!item.enabled ? stateLabel("disabled") : undefined}
     image={pluginIconSrc(item.iconData) ?? officialMarketplaceIcon(item.id)}
     icon={item.id === "duya-official.theme-presets" ? "appearance" : "plugin"} label={t(`Details for ${item.name}`, `查看 ${item.name} 详情`)}

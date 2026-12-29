@@ -57,7 +57,9 @@ function string(value: unknown, limit: number, empty = false): string {
 export function bindPermissionedKernelBridge(port: MessagePort, options: BridgeOptions) {
   const { kernel, pluginId, endpoint, permissions, storage, sessionTemplate, codec, grants } = options;
   const scopes = new Set(permissions.scopes);
-  const key = "duya.sandbox.sessions:" + JSON.stringify([endpoint, pluginId]);
+  // Owned sessions are random Kernel actor IDs. Kernel ports can change across a
+  // Desktop restart, so the address is only an authority boundary, not an identity.
+  const key = "duya.sandbox.sessions:" + JSON.stringify([pluginId]);
   const session = new DuyaSessionClient(kernel);
   let closed = false;
   const pending = new Set<number>();
@@ -111,6 +113,8 @@ export function bindPermissionedKernelBridge(port: MessagePort, options: BridgeO
         const text = string(params.text, 32_768);
         const result = await kernel.channels.send({
           actor_id: id, payload: codec.encodeInput(text),
+          priority: "normal",
+          correlation_id: null,
           idempotency_key: crypto.randomUUID(),
         });
         return { seq: result.seq };

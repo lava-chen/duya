@@ -32,7 +32,12 @@ it("uses the registered Agent codec for owned sessions and rejects unowned sessi
     expect(await call("session.create")).toMatchObject({ value: { id: "owned" } });
     expect(await call("session.entries", { id: "owned" })).toMatchObject({ value: { entries: [{ reading: 42 }], next: 1 } });
     expect(await call("agent.run", { id: "owned", text: "test value" })).toMatchObject({ value: { seq: 2 } });
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ actor_id: "owned", payload: { action: "record", value: "test value" } }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      actor_id: "owned",
+      payload: { action: "record", value: "test value" },
+      priority: "normal",
+      correlation_id: null,
+    }));
     expect(await call("session.entries", { id: "foreign" })).toMatchObject({ error: "Session is unavailable" });
     expect(entries).toHaveBeenCalledOnce();
   } finally {

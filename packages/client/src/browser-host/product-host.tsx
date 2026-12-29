@@ -17,6 +17,7 @@ import { createSessionHost } from "./session-host";
 import { RawSessionView } from "./raw-session-view";
 import { DuyaSessionClient, UiSessionHub } from "../core/index.js";
 import { resolveContractBindings, type ContractBindingPlan, type MarketplacePort, type PluginManifest } from "@duya/plugin";
+import type { SessionCodec } from "@duya/plugin/session";
 import { Button, Icon, IconButton } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsNavigation, SettingsRow, SettingsSection as SettingsDetailSection } from "@duya/ui/settings";
 import { ActivityRail, HarnessSwitcher, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
@@ -42,7 +43,11 @@ type Visit = { id: string | null; sessionId?: string };
 type View = { id: string; builtin: AgentUiPlugin } | { id: string; sandbox: SandboxView };
 const rawRoute = "host:sessions";
 const lastHarnessPreference = "duya.lastHarness";
-const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaunchable(item);
+const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaunchable(item) && item.launchStatus?.ok !== false;
+const genericSessionCodec: SessionCodec = {
+  encodeInput: text => ({ text, prompt: text }),
+  projectEntries: entries => entries.map(entry => ({ seq: entry.entry_seq, kind: entry.kind, data: entry.data })),
+};
 const noSandboxSessions: Readonly<Record<string, SandboxSessionAdapter>> = {};
 const noBundledPlugins: readonly BundledUiPlugin[] = [];
 
@@ -129,6 +134,18 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const [refreshPlugins, setRefreshPlugins] = useState(0);
   const [pluginsLoading, setPluginsLoading] = useState(false);
   const [discovered, setDiscovered] = useState<PluginItem[]>([]);
+  const [localStatus, setLocalStatus] = useState<Awaited<ReturnType<LocalHarnessPort["list"]>> | null>(null);
+  useEffect(() => {
+    let live = true;
+    if (localHarnesses && connection && !request.external) {
+      setLocalStatus(null);
+      void localHarnesses.list().then(value => { if (live) setLocalStatus(value); })
+        .catch(() => { if (live) setLocalStatus([]); });
+    } else setLocalStatus([]);
+    return () => { live = false; };
+  }, [localHarnesses, connection, request.external, refreshPlugins]);
+  const localHarnessStatus = localStatus ?? [];
+  const statusById = useMemo(() => new Map(localHarnessStatus.map(item => [item.id, item.launchStatus])), [localHarnessStatus]);
   const plugins: PluginItem[] = [
     ...bundledPlugins.map(({ manifest, assets }) => ({
       id: manifest.id, name: manifest.name ?? manifest.id, description: manifest.description, version: manifest.version,
@@ -136,8 +153,19 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       builtin: true, view: manifest.contributes?.ui?.settingsOnly !== true, harness: manifest.agent?.harnessName,
       iconData: manifest.contributes?.ui?.icon ? assets?.[manifest.contributes.ui.icon] : undefined,
     })),
-    ...discovered.filter(plugin => !builtins.has(plugin.id) && plugin.id !== rawRoute),
+    ...discovered.filter(plugin => !builtins.has(plugin.id) && plugin.id !== rawRoute).map(plugin => {
+      const status = statusById.get(plugin.id);
+      return status && !status.ok ? { ...plugin, view: false, launchStatus: status } : status ? { ...plugin, launchStatus: status } : plugin;
+    }),
   ];
+  const approvedLocalIds = useMemo(
+    () => new Set(localHarnessStatus.filter(item => item.launchStatus.ok).map(item => item.id)), [localHarnessStatus]);
+  const localHarnessAdapters = useMemo(() => Object.fromEntries(
+    plugins.filter(item => !item.builtin && item.harness && item.view && approvedLocalIds.has(item.id))
+      .map(item => [item.id, { codec: genericSessionCodec, sessionTemplate: item.harness!, scopes: ["session:own", "agent:run"] as const, grants: [] }]),
+  ), [plugins, approvedLocalIds]);
+  const allSandboxSessions = useMemo(() => ({ ...sandboxSessions, ...localHarnessAdapters }), [sandboxSessions, localHarnessAdapters]);
+  const blockedHarness = plugins.find(item => item.id === route && item.launchStatus && !item.launchStatus.ok);
   const [palette, setPalette] = useState(() => persisted("duya.palette", ""));
   const [theme, setThemeState] = useState<Theme>(() => persisted("duya.theme", "system") as Theme);
   const [systemDark, setSystemDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
@@ -174,7 +202,8 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const [modelRevision, setModelRevision] = useState(0);
   const modelConfig = useMemo(() => config?.agentModels && ({ ...config.agentModels }), [config, modelRevision]);
   const [inventorySource, setInventorySource] = useState<typeof config>();
-  const inventoryReady = !connecting && inventorySource === config;
+  const inventoryReady = !connecting && inventorySource === config
+    && (!localHarnesses || request.external || localStatus !== null);
   useEffect(() => {
     let live = true;
     if (config) {
@@ -296,11 +325,18 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;
   const lastHarness = persisted(lastHarnessPreference, "");
+  const blockedLastHarness = plugins.find(item => item.id === lastHarness && item.launchStatus && !item.launchStatus.ok);
   const availableHarness = (plugins.find(item => item.id === lastHarness && isWorkbenchHarness(item))
     ?? plugins.find(isWorkbenchHarness))?.id;
   const needsHarness = inventoryReady && !availableHarness && !pluginId;
   useEffect(() => {
-    if (!inventoryReady || route === rawRoute || pluginId) return;
+    if (!inventoryReady || route === rawRoute || pluginId || blockedHarness) return;
+    if (blockedLastHarness) {
+      // Never silently fall back to another Harness when the last selected one
+      // is blocked: surface its rejection reason until the user explicitly picks another.
+      setRoute(blockedLastHarness.id);
+      return;
+    }
     if (availableHarness) {
       setRoute(availableHarness);
       setHistory(current => ({
@@ -310,7 +346,7 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       setSettingsOpen(true);
       setSettingsSection("plugins");
     }
-  }, [inventoryReady, availableHarness, pluginId, route]);
+  }, [inventoryReady, availableHarness, pluginId, route, blockedHarness, blockedLastHarness]);
   useEffect(() => {
     if (inventoryReady && currentHarness) localStorage.setItem(lastHarnessPreference, currentHarness);
   }, [inventoryReady, currentHarness]);
@@ -420,7 +456,7 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       {themeOverride && createPortal(<style id="duya-desktop-override">{themeOverride}</style>, document.head)}
       {error && <ShellBanner role="alert">{error}</ShellBanner>}
       {notice && <ShellBanner role="status">{notice} <Button onClick={() => setNotice("")}>{t("Dismiss", "关闭")}</Button></ShellBanner>}
-      {!settingsOpen && !pluginId && route !== rawRoute && <ShellBanner role="status">
+      {!settingsOpen && !pluginId && route !== rawRoute && !blockedHarness && <ShellBanner role="status">
         {t("Loading Harnesses…", "正在加载 Harness…")}
       </ShellBanner>}
       {settingsOpen && settingsSection === "plugins" && <>
@@ -459,10 +495,13 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
         loadModels={config?.models} saveModel={config?.saveModel} connectModelProvider={config?.connectModelProvider}
         setModelEnabled={config?.setModelEnabled} onModelsChanged={() => setModelRevision(value => value + 1)}
         saveModelWithApiKey={config?.saveModelWithApiKey} testModelApiKey={config?.testModelApiKey} />}
+      {blockedHarness?.launchStatus && !blockedHarness.launchStatus.ok && <ShellBanner role="alert">
+        {t("Harness blocked: ", "Harness 已拒绝启动：")}{blockedHarness.launchStatus.reason}
+      </ShellBanner>}
       {pluginId && <PluginViewport id={pluginId} hidden={settingsOpen}>
       {agentHost && <PluginBoundary key={pluginId} message={t("The plug-in view failed to load.", "插件界面加载失败。")}>
         <Suspense fallback={<p>{t("Loading plug-in…", "正在加载插件…")}</p>}>{active?.View ? <active.View host={agentHost} /> : sandbox && connection && <SandboxPluginFrame view={sandbox} kernel={connection.kernel}
-          endpoint={connection.address} installedApps={target === "desktop" && !request.external && connection.mode === "embedded" && sandbox.scopes?.includes("session:own") && !Object.hasOwn(sandboxSessions, pluginId) ? installedApps : undefined} adapter={Object.hasOwn(sandboxSessions, pluginId) ? sandboxSessions[pluginId] : undefined} />}</Suspense>
+          endpoint={connection.address} installedApps={target === "desktop" && !request.external && connection.mode === "embedded" && sandbox.scopes?.includes("session:own") && !Object.hasOwn(allSandboxSessions, pluginId) ? installedApps : undefined} adapter={allSandboxSessions[pluginId]} />}</Suspense>
       </PluginBoundary>}
       {failedView === pluginId && <ShellBanner role="alert">{t("The plug-in view failed to load.", "插件界面加载失败。")}</ShellBanner>}
       {failedView !== pluginId && (!agentHost || (!active && !sandbox)) &&
