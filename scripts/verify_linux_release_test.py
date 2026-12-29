@@ -1,9 +1,14 @@
 import hashlib
 import importlib.util
 import io
+import json
+import os
 from pathlib import Path
+import shutil
 import stat
 import struct
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -176,6 +181,144 @@ class LinuxReleaseTests(unittest.TestCase):
             p.write_bytes(other)
             with self.assertRaisesRegex(ValueError, "differs from same-build"):
                 release.same_references(record, {"runtime/duya-kerneld": p}, "x64")
+
+
+    @unittest.skipUnless(shutil.which("dpkg-deb") and shutil.which("node"), "requires dpkg-deb and Node")
+    def test_python_staged_linux_candidates_round_trip_through_node_receipt(self):
+        # Exercise the real stage entry point and the real Node CLI with producer-
+        # chosen paths, including x86_64. Only external RPM/SquashFS decoding is
+        # replaced with tiny synthetic fixture readers; no product is executed.
+        scripts = Path(__file__).resolve().parent
+        for arch in ("x64", "arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                desktop, cli, resources, tools = (root / item for item in ("desktop", "cli", "resources", "tools"))
+                for directory in (desktop, cli, resources, tools):
+                    directory.mkdir()
+                version, commit = "0.1.0", "a" * 40
+                names = release.artifact_names(arch, version)
+                kernel, node, electron = root / "duya-kerneld", root / "node", root / "duya"
+                members = {
+                    "duya": elf(arch) + b"synthetic electron",
+                    "resources/bin/duya-kerneld": elf(arch) + b"synthetic kernel",
+                    "resources/app.asar": b"synthetic ASAR",
+                }
+                kernel.write_bytes(members["resources/bin/duya-kerneld"])
+                electron.write_bytes(members["duya"])
+                node.write_bytes(elf(arch) + b"synthetic node")
+                (resources / "app.asar").write_bytes(members["resources/app.asar"])
+
+                deb = root / "deb"
+                (deb / "DEBIAN").mkdir(parents=True)
+                (deb / "DEBIAN/control").write_text(
+                    f"Package: duya-receipt-fixture\nVersion: {version}\nArchitecture: {release.ARCH[arch]['deb']}\n"
+                    "Maintainer: Receipt Fixture\nDescription: synthetic artifact for verifier test\n"
+                )
+                for name, contents in members.items():
+                    path = deb / "opt/DUYA" / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(contents)
+                    path.chmod(0o755 if name != "resources/app.asar" else 0o644)
+                subprocess.run(["dpkg-deb", "--build", "--root-owner-group", deb, desktop / names["deb"]],
+                               timeout=15, check=True, capture_output=True)
+
+                (desktop / names["rpm"]).write_bytes(
+                    b"".join(cpio_entry(f"./opt/DUYA/{name}", data) for name, data in members.items())
+                    + cpio_entry("TRAILER!!!")
+                )
+                (desktop / names["AppImage"]).write_bytes(
+                    elf(arch, appimage=True) + bytes(64) + b"hsqs"
+                    + tar_bytes([(name, data, 0o755) for name, data in members.items()])
+                )
+                (cli / names["cli"]).write_bytes(tar_bytes([
+                    ("duya-cli/runtime/duya-kerneld", kernel.read_bytes(), 0o755),
+                    ("duya-cli/runtime/node", node.read_bytes(), 0o755),
+                    ("duya-cli/runtime/NODE-LICENSE", b"synthetic license", 0o644),
+                    ("duya-cli/VERSION", f"{version}\n".encode(), 0o644),
+                ]))
+
+                fixture_decoder = rf"""#!{sys.executable}
+import sys
+import tarfile
+from pathlib import Path
+tool = Path(sys.argv[0]).name
+if tool == "rpm":
+    assert sys.argv[1:4] == ["-qp", "--queryformat", "%{{ARCH}}\n%{{VERSION}}"]
+    assert Path(sys.argv[4]).name == {names['rpm']!r}
+    print({release.ARCH[arch]['rpm']!r}, {version!r}, sep="\n")
+elif tool == "rpm2cpio":
+    assert Path(sys.argv[1]).name == {names['rpm']!r}
+    sys.stdout.buffer.write(Path(sys.argv[1]).read_bytes())
+elif tool == "unsquashfs":
+    assert sys.argv[1:4] == ["-cat", "-offset", "128"]
+    assert Path(sys.argv[4]).name == {names['AppImage']!r}
+    with Path(sys.argv[4]).open("rb") as file:
+        file.seek(132)
+        with tarfile.open(fileobj=file, mode="r|gz") as archive:
+            for member in archive:
+                if member.name == sys.argv[5]:
+                    sys.stdout.buffer.write(archive.extractfile(member).read())
+                    break
+            else:
+                sys.exit(2)
+else:
+    sys.exit(3)
+"""
+                for name in ("rpm", "rpm2cpio", "unsquashfs"):
+                    tool = tools / name
+                    tool.write_text(fixture_decoder)
+                    tool.chmod(0o755)
+
+                env = os.environ | {"PATH": str(tools) + os.pathsep + os.environ.get("PATH", "")}
+                stage = root / "stage"
+                staged = subprocess.run([sys.executable, scripts / "verify-linux-release.py", "stage",
+                                         "--arch", arch, "--version", version, "--commit", commit,
+                                         "--desktop-dir", desktop, "--cli-dir", cli, "--node", node,
+                                         "--electron", electron, "--kernel", kernel, "--out", stage],
+                                        env=env, timeout=20, capture_output=True, text=True)
+                self.assertEqual(staged.returncode, 0, staged.stderr)
+                manifest = stage / f"linux-{arch}-manifest.json"
+                pinned = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                self.assertEqual({row["name"] for row in json.loads(manifest.read_text())["artifacts"]},
+                                 set(names.values()))
+                command = ["node", scripts / "release-receipt.mjs", "verify", "--linux-manifest",
+                           "--dir", stage, "--commit", commit, "--version", version, "--platform",
+                           "linux", "--arch", arch, "--client", "both", "--receipt-sha256", pinned]
+                checked = subprocess.run(command, timeout=15, capture_output=True, text=True)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertEqual(json.loads(checked.stdout)["artifactCount"], 4)
+                checksums = stage / "SHA256SUMS"
+                sums = checksums.read_text()
+                checksums.write_text(sums + sums.splitlines()[0] + "\n")
+                duplicate = subprocess.run(command, timeout=15, capture_output=True, text=True)
+                self.assertNotEqual(duplicate.returncode, 0)
+                self.assertIn("Invalid or duplicate SHA256SUMS row", duplicate.stderr)
+                checksums.write_text(sums)
+
+                # Keep the basename allowlist exact despite permitting the
+                # packager's canonical underscore, even with a fresh checksum.
+                original = manifest.read_bytes()
+                other_arch = release.ARCH["arm64" if arch == "x64" else "x64"]["rpm"]
+                for name in ("../" + names["rpm"], f"DUYA-0.1.9-{release.ARCH[arch]['rpm']}.rpm",
+                             f"DUYA-{version}-{other_arch}.rpm", f"DUYA-{version}-x86_64_.rpm"):
+                    invalid = json.loads(original)
+                    next(row for row in invalid["artifacts"] if row["format"] == "rpm")["name"] = name
+                    changed_manifest = json.dumps(invalid).encode()
+                    manifest.write_bytes(changed_manifest)
+                    wrong = subprocess.run(command[:-1] + [hashlib.sha256(changed_manifest).hexdigest()],
+                                           timeout=15, capture_output=True, text=True)
+                    self.assertNotEqual(wrong.returncode, 0)
+                    self.assertIn("Invalid artifact receipt row", wrong.stderr)
+                manifest.write_bytes(original)
+
+                # Scope and manifest are still authentic after a same-size byte
+                # change to the staged RPM; the verifier must read the file.
+                candidate = stage / names["rpm"]
+                raw = candidate.read_bytes()
+                candidate.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+                changed = subprocess.run(command, timeout=15, capture_output=True, text=True)
+                self.assertNotEqual(changed.returncode, 0)
+                self.assertIn("Artifact bytes changed", changed.stderr)
 
 
 if __name__ == "__main__":
