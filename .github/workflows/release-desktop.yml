@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   candidate:
+    if: github.event_name != 'workflow_dispatch'
     name: Candidate ${{ matrix.platform }}-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     permissions:
@@ -132,3 +133,60 @@ jobs:
           sha256sum DUYA-* > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
             --verify-tag --title "Duya Desktop $version" DUYA-* SHA256SUMS
+
+  assemble-verified-draft:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/delivery/desktop-staging-0.1.1'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_SHA: 81a5628423309ec42a622371c972340292e31469
+      MAC_RUN: '52525948148'
+      LINUX_RUN: '52528380847'
+    steps:
+      - name: Verify source runs and successful native jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/desktop/v0.1.1" --jq 'select(.object.type == "commit") | .object.sha')
+          test "$tag_sha" = "$EXPECTED_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MAC_RUN" | jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "desktop/v0.1.1" and .event == "push" and .path == ".github/workflows/release-desktop.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN" | jq -e '.head_sha == "31b90424518a01e3229c026b680e4b7bae40032b" and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
+          for pair in "$MAC_RUN:Candidate darwin-arm64" "$MAC_RUN:Candidate darwin-x64" "$LINUX_RUN:Candidate linux-x64"; do
+            run=${pair%%:*}; job=${pair#*:}
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -e --arg job "$job" '[.jobs[] | select(.name == $job and .status == "completed" and .conclusion == "success")] | length == 1'
+          done
+      - name: Download and verify candidate receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir candidates staging
+          for target in darwin-arm64 darwin-x64; do
+            gh run download "$MAC_RUN" --repo "$GITHUB_REPOSITORY" --name "desktop-candidate-$target" --dir "candidates/$target"
+          done
+          gh run download "$LINUX_RUN" --repo "$GITHUB_REPOSITORY" --name desktop-recheck-linux-x64 --dir candidates/linux-x64
+          for target in linux-x64 darwin-arm64 darwin-x64; do
+            dir="candidates/$target"
+            jq -e --arg sha "$EXPECTED_SHA" --arg target "$target" '.sourceCommit == $sha and (.platform + "-" + .arch) == $target' "$dir/dist-electron/bin/kernel-candidate.json"
+            if [[ "$target" == linux-* ]]; then
+              cp "$dir/release/DUYA-0.1.1-amd64.deb" "$dir/release/DUYA-0.1.1-x86_64.rpm" staging/
+            else
+              cp "$dir/release/DUYA-0.1.1-${target#darwin-}."{zip,dmg} staging/
+            fi
+          done
+          cd staging
+          test "$(find . -maxdepth 1 -type f -name 'DUYA-*' | wc -l)" -eq 6
+          for file in DUYA-*; do test -s "$file"; done
+          sha256sum DUYA-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Create draft only
+        run: |
+          set -euo pipefail
+          if gh release view desktop/v0.1.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to replace it' >&2
+            exit 1
+          fi
+          cd staging
+          gh release create desktop/v0.1.1 --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title 'Duya Desktop 0.1.1' DUYA-* SHA256SUMS
