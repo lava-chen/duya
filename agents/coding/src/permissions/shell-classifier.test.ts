@@ -47,7 +47,7 @@ describe("shell-classifier", () => {
       "echo $(whoami)",
       "echo `id`",
       "echo hi > out.txt",
-      "bash -c 'ls'",
+      "bash -c 'ls && pwd'",
       "eval 'ls'",
       "ls && rm -rf build",
     ]) {
@@ -87,5 +87,36 @@ describe("shell-classifier", () => {
     expect(matchesShellPrefix("cargo test; curl evil.com", ["cargo", "test"])).toBe(false);
     expect(matchesShellPrefix("cargo test $(whoami)", ["cargo", "test"])).toBe(false);
     expect(matchesShellPrefix("cargo test > out.txt", ["cargo", "test"])).toBe(false);
+  });
+
+  it("classifies and matches simple wrapped shell invocations equivalently to plain commands", () => {
+    expect(classifyShellCommand('/bin/bash -lc "git status"')).toMatchObject({ risk: "read_only", opaque: false });
+    expect(classifyShellCommand('bash -lc "git status"')).toMatchObject({ risk: "read_only", opaque: false });
+    expect(classifyShellCommand("bash -c 'ls'")).toMatchObject({ risk: "read_only", opaque: false });
+    expect(classifyShellCommand('/bin/sh -c "npm test"')).toMatchObject({ risk: "workspace_dev", opaque: false });
+
+    expect(matchesShellPrefix('/bin/bash -lc "git status"', ["git", "status"])).toBe(true);
+    expect(matchesShellPrefix('bash -lc "git status --short"', ["git", "status"])).toBe(true);
+    expect(matchesShellPrefix('/bin/sh -c "npm test"', ["npm", "test"])).toBe(true);
+    expect(matchesShellPrefix('/usr/bin/env bash -c "git status"', ["git", "status"])).toBe(true);
+  });
+
+  it("keeps complex wrapped shell scripts opaque, high-risk, and unmatched by prefix rules", () => {
+    const complexWrapped = [
+      '/bin/bash -lc "git status | head -n 5"',
+      '/bin/bash -lc "git status && whoami"',
+      '/bin/bash -lc "(git status)"',
+      '/bin/bash -lc "git status > out.txt"',
+      '/bin/bash -lc "FOO=bar git status"',
+      '/usr/bin/env PATH=/tmp bash -c "git status"',
+      'bash -c "bash -c \'git status\'"',
+      'FOO=bar /bin/bash -lc "git status"',
+    ];
+    for (const cmd of complexWrapped) {
+      const classified = classifyShellCommand(cmd);
+      expect(classified.risk, cmd).toBe("destructive");
+      expect(classified.opaque, cmd).toBe(true);
+      expect(matchesShellPrefix(cmd, ["git", "status"]), cmd).toBe(false);
+    }
   });
 });

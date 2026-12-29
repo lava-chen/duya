@@ -116,7 +116,6 @@ impl Environment for LocalEnvironment {
         Box::pin(async move {
             let resolved_cwd =
                 resolve_workspace_path(&req.cwd, &policy.workspace_roots, policy.alias.as_deref())?;
-            let actor_scratch = self.scratch.ensure(&io.actor_id)?;
 
             #[cfg(target_os = "linux")]
             let broker = if policy.policy.network == NetworkAccess::Proxy {
@@ -125,19 +124,42 @@ impl Environment for LocalEnvironment {
                 None
             };
             #[cfg(target_os = "linux")]
-            let proxy_socket = broker.as_ref().map(|job| (job.socket(), job.token()));
+            let proxy_for_cmd = broker
+                .as_ref()
+                .map(|job| (job.socket().to_path_buf(), job.token().to_string()));
             #[cfg(not(target_os = "linux"))]
-            let proxy_socket = None;
+            let proxy_for_cmd: Option<(std::path::PathBuf, String)> = None;
             let start = Instant::now();
-            let (mut cmd, backend_name, sandboxed) = bwrap::build_local_command(
-                &self.backend,
-                &req,
-                policy,
-                &actor_scratch,
-                &resolved_cwd,
-                self.home_dir.as_deref(),
-                proxy_socket,
-            )?;
+            let scratch_mgr = self.scratch.clone();
+            let actor_id_for_cmd = io.actor_id.clone();
+            let backend = self.backend.clone();
+            let req_for_cmd = req.clone();
+            let policy_for_cmd = policy.clone();
+            let resolved_cwd_for_cmd = resolved_cwd.clone();
+            let home_dir_for_cmd = self.home_dir.clone();
+            let (std_cmd, backend_name, sandboxed) = tokio::task::spawn_blocking(move || {
+                let actor_scratch = scratch_mgr.ensure(&actor_id_for_cmd)?;
+                let proxy_socket = proxy_for_cmd
+                    .as_ref()
+                    .map(|(socket, token)| (socket.as_path(), token.as_str()));
+                bwrap::build_local_command(
+                    &backend,
+                    &req_for_cmd,
+                    &policy_for_cmd,
+                    &actor_scratch,
+                    &resolved_cwd_for_cmd,
+                    home_dir_for_cmd.as_deref(),
+                    proxy_socket,
+                )
+            })
+            .await
+            .map_err(|e| {
+                KernelError::new(
+                    KernelErrorCode::InternalError,
+                    format!("command build task failed: {e}"),
+                )
+            })??;
+            let mut cmd = tokio::process::Command::from(std_cmd);
 
             cmd.stdin(if req.stdin.is_some() {
                 Stdio::piped()

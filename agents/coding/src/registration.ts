@@ -67,7 +67,7 @@ export function resolveCodingAgentHarness(
         : manifest.agent.entrypoint.program),
       args,
       cwd: null,
-      env: { ...(options.env ?? {}) },
+      env: { DUYA_HARNESS_WARM_POOL: "1", ...(options.env ?? {}) },
     },
   };
 }

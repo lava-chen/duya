@@ -8,18 +8,21 @@ use async_trait::async_trait;
 use tokio::sync::{Notify, broadcast};
 
 use crate::protocol::{
-    CompactUiNode, DisplayInfo, HudUpdateArgs, PlatformCapabilities, PreemptionEvent,
-    PreemptionReason,
+    ActionNackEvent, CompactUiNode, DisplayInfo, HudUpdateArgs, OverlayAnnotationOp,
+    PhysicalConfirmRequest, PhysicalConfirmResult, PlatformCapabilities, PointerMotionProfile,
+    PreemptionEvent, PreemptionReason, VirtualCursorArgs,
 };
 
 /// Shared lock-free preemption guard updated by OS physical-input listeners.
 #[derive(Debug)]
 pub struct GuardState {
     pub local_abort_gen: AtomicU64,
+    pub display_gen: AtomicU64,
     pub is_agent_acting: AtomicBool,
     takeover_gen: AtomicU64,
     pub abort_notify: Notify,
     preempt_tx: broadcast::Sender<PreemptionEvent>,
+    nack_tx: broadcast::Sender<ActionNackEvent>,
 }
 
 impl Default for GuardState {
@@ -31,13 +34,32 @@ impl Default for GuardState {
 impl GuardState {
     pub fn new() -> Self {
         let (preempt_tx, _) = broadcast::channel(64);
+        let (nack_tx, _) = broadcast::channel(64);
         Self {
             local_abort_gen: AtomicU64::new(0),
+            display_gen: AtomicU64::new(1),
             is_agent_acting: AtomicBool::new(false),
             takeover_gen: AtomicU64::new(u64::MAX),
             abort_notify: Notify::new(),
             preempt_tx,
+            nack_tx,
         }
+    }
+
+    pub fn current_display_gen(&self) -> u64 {
+        self.display_gen.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_display_gen(&self) -> u64 {
+        self.display_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn broadcast_nack(&self, event: ActionNackEvent) {
+        let _ = self.nack_tx.send(event);
+    }
+
+    pub fn subscribe_nack(&self) -> broadcast::Receiver<ActionNackEvent> {
+        self.nack_tx.subscribe()
     }
 
     pub fn trigger_preempt(&self) -> u64 {
@@ -114,12 +136,38 @@ pub enum MouseButton {
     Middle,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InputOp {
     MoveMouse {
         x: i32,
         y: i32,
         display_id: Option<String>,
+    },
+    MoveMouseRelative {
+        dx: f32,
+        dy: f32,
+    },
+    MouseDown {
+        x: Option<i32>,
+        y: Option<i32>,
+        button: MouseButton,
+    },
+    MouseUp {
+        x: Option<i32>,
+        y: Option<i32>,
+        button: MouseButton,
+    },
+    KeyDown {
+        key: String,
+    },
+    KeyUp {
+        key: String,
+    },
+    Drag {
+        from: [i32; 2],
+        to: [i32; 2],
+        button: MouseButton,
+        motion: Option<PointerMotionProfile>,
     },
     Click {
         x: i32,
@@ -191,6 +239,17 @@ pub trait PlatformBackend: Send + Sync {
 
     async fn capture_frame(&self, display_id: Option<&str>) -> anyhow::Result<RawFrame>;
 
+    async fn capture_all_displays(&self) -> anyhow::Result<Vec<RawFrame>> {
+        let displays = self.list_displays().await?;
+        let mut frames = Vec::with_capacity(displays.len());
+        for d in displays {
+            if let Ok(frame) = self.capture_frame(Some(&d.display_id)).await {
+                frames.push(frame);
+            }
+        }
+        Ok(frames)
+    }
+
     /// Metadata belongs to this exact frame and its pixel coordinate space.
     fn frame_cursor_pixel(&self, _frame: &RawFrame) -> Option<[f64; 2]> {
         None
@@ -207,4 +266,32 @@ pub trait PlatformBackend: Send + Sync {
     async fn update_overlay(&self, cmd: HudUpdateArgs) -> anyhow::Result<()>;
 
     async fn clear_overlay(&self) -> anyhow::Result<()>;
+
+    async fn set_overlay_capture_excluded(&self, _excluded: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn update_virtual_cursor(&self, _cmd: VirtualCursorArgs) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn push_overlay_annotation(
+        &self,
+        _session_id: &str,
+        _op: OverlayAnnotationOp,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn request_physical_confirm(
+        &self,
+        req: PhysicalConfirmRequest,
+    ) -> anyhow::Result<PhysicalConfirmResult> {
+        Ok(PhysicalConfirmResult {
+            confirm_id: req.confirm_id,
+            approved: false,
+            physical_click_verified: false,
+            nonce: None,
+        })
+    }
 }

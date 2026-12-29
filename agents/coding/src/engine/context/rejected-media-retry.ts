@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ContentBlock, ModelCompleteRequest } from "@duya/ai/schema";
 import { hasThinkingPrefixBinding, stripUnverifiedThinking } from "./prefix-binding.js";
+import { normalizeOutboundMedia } from "./outbound-media-normalizer.js";
 
 export type MediaVerdict = "accepted" | "rejected";
 
@@ -217,8 +218,10 @@ export async function invokeModelWithMediaRetry<T>(
   options: MediaRetryInvokeOptions = {},
 ): Promise<T> {
   const registry = options.registry ?? defaultMediaVerdictRegistry;
-  const allRefs = listMediaRefs(request);
-  if (allRefs.length === 0) return invoke(request, 0);
+  // Normalize orphan tool results and (for non-prefix-bound profiles) degenerate images upfront.
+  const normalizedRequest = normalizeOutboundMedia(request, { profile }).request;
+  const allRefs = listMediaRefs(normalizedRequest);
+  if (allRefs.length === 0) return invoke(normalizedRequest, 0);
 
   const initialOmittedKeys = new Set<string>();
   for (const ref of allRefs) {
@@ -233,7 +236,7 @@ export async function invokeModelWithMediaRetry<T>(
   const newlyOmittedFingerprints = new Set<string>();
 
   for (let attempt = 0; ; attempt++) {
-    const outbound = rewriteRequestMessages(request, profile, omittedKeys);
+    const outbound = rewriteRequestMessages(normalizedRequest, profile, omittedKeys);
     try {
       const result = await invoke(outbound, attempt);
       for (const ref of allRefs) {

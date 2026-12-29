@@ -46,11 +46,20 @@ npm run kernel:conformance # Build duya-kerneld & run P0/P1 E2E
 - Use each package's structured logger in production code (no `console.log/warn/error`; never log secrets or message bodies).
 - Commit messages follow Conventional Commits (`feat|fix|refactor|docs|test|chore[(scope)]: <imperative lowercase summary>`, ≤72 chars).
 
+## Compatibility & Breaking Changes
+
+Before changing wire types, syscalls, error codes, or public SDK APIs, review the [Compatibility, Stability & Support Policy](./docs/compatibility.md):
+
+- **Stability tiers**: Core v1 wire frames, core syscalls, and `KernelErrorCode` meanings are **Stable** (additive-only within protocol version `"1"`). Higher-level SDK helpers are **Beta**; `dreaming`/`memory` contracts are **Experimental**.
+- **Codegen check**: Run `npm run kernel:codegen:check` to ensure `kernel/protocol/v1/schema.json` and generated TypeScript bindings match `kernel/crates/duya-protocol` (regenerate with `npm run kernel:codegen`).
+- **Breaking-change gate**: Run `npm run protocol:compat:check` to compare the current schema against `kernel/protocol/v1/schema.baseline.json`. Do not break v1 compatibility or repurpose existing error codes.
+
 ## Before Submitting a PR
 
 1. Run targeted tests for the packages you touched (`npx vitest run <path>` or `npm run kernel:test`).
 2. Run `npm run typecheck` (for TS changes) or `npm run kernel:check` (for Rust changes).
-3. Keep PRs focused and clearly describe what changed and why.
+3. If you touched `kernel/crates/duya-protocol`, run `npm run kernel:codegen:check` and `npm run protocol:compat:check`.
+4. Keep PRs focused and clearly describe what changed and why.
 
 ## Releases
 

@@ -2,7 +2,7 @@ import type { JsonValue } from "@duya-ai/protocol";
 import type { CodeModeHost } from "./types.js";
 
 type Kind = "codemode.started" | "codemode.invocation.requested" | "codemode.invocation.completed" |
-  "codemode.failed" | "codemode.completed";
+  "codemode.store.updated" | "codemode.failed" | "codemode.completed";
 
 export function createCodeModeJournal(host: CodeModeHost) {
   let tail = Promise.resolve();

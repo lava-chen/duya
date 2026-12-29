@@ -8,7 +8,8 @@ use async_trait::async_trait;
 
 use crate::backend::{GuardState, InputOp, PlatformBackend, RawFrame, UiTreeSnapshot};
 use crate::protocol::{
-    CompactUiNode, CoordinateSpaceKind, DisplayInfo, HudUpdateArgs, PlatformCapabilities,
+    CompactUiNode, CoordinateSpaceKind, DisplayInfo, HudUpdateArgs, OverlayAnnotationOp,
+    PhysicalConfirmRequest, PhysicalConfirmResult, PlatformCapabilities, VirtualCursorArgs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +27,10 @@ struct MockState {
     frame: RawFrame,
     emitted_inputs: Vec<InputOp>,
     hud_history: Vec<HudUpdateArgs>,
+    virtual_cursors: Vec<VirtualCursorArgs>,
+    annotations: Vec<OverlayAnnotationOp>,
+    capture_excluded: bool,
+    confirm_result: (bool, bool),
     released_count: u32,
     release_stalled: bool,
     fault_mode: MockFaultMode,
@@ -113,11 +118,35 @@ impl MockBackend {
                 },
                 emitted_inputs: Vec::new(),
                 hud_history: Vec::new(),
+                virtual_cursors: Vec::new(),
+                annotations: Vec::new(),
+                capture_excluded: false,
+                confirm_result: (false, false),
                 released_count: 0,
                 release_stalled: false,
                 fault_mode,
             })),
         }
+    }
+
+    pub fn set_displays(&self, displays: Vec<DisplayInfo>) {
+        self.inner.lock().unwrap().displays = displays;
+    }
+
+    pub fn set_confirm_result(&self, approved: bool, physical_click_verified: bool) {
+        self.inner.lock().unwrap().confirm_result = (approved, physical_click_verified);
+    }
+
+    pub fn virtual_cursors(&self) -> Vec<VirtualCursorArgs> {
+        self.inner.lock().unwrap().virtual_cursors.clone()
+    }
+
+    pub fn annotations(&self) -> Vec<OverlayAnnotationOp> {
+        self.inner.lock().unwrap().annotations.clone()
+    }
+
+    pub fn capture_excluded(&self) -> bool {
+        self.inner.lock().unwrap().capture_excluded
     }
 
     pub fn set_ui_tree(&self, snapshot: UiTreeSnapshot) {
@@ -207,13 +236,51 @@ impl PlatformBackend for MockBackend {
 
     async fn capture_frame(&self, display_id: Option<&str>) -> anyhow::Result<RawFrame> {
         let mut guard = self.inner.lock().unwrap();
+        let display_idx = display_id
+            .and_then(|id| guard.displays.iter().position(|d| d.display_id == id))
+            .unwrap_or(0);
         let mut frame = guard.frame.clone();
+        if display_idx > 0 {
+            let tint = ((display_idx * 73) % 200) as u8;
+            for px in frame.rgba.chunks_exact_mut(4) {
+                px[0] = px[0].wrapping_add(tint);
+                px[2] = px[2].wrapping_add(tint.wrapping_mul(2));
+            }
+        }
         if let Some(id) = display_id {
             frame.display_id = id.to_string();
+        } else if let Some(primary) = guard.displays.iter().find(|d| d.primary) {
+            frame.display_id = primary.display_id.clone();
         }
         guard.frame.captured_at_us += 16_667;
         frame.captured_at_us = guard.frame.captured_at_us;
         Ok(frame)
+    }
+
+    async fn capture_all_displays(&self) -> anyhow::Result<Vec<RawFrame>> {
+        let mut guard = self.inner.lock().unwrap();
+        guard.frame.captured_at_us += 16_667;
+        let captured_at_us = guard.frame.captured_at_us;
+        let displays = guard.displays.clone();
+        let mut frames = Vec::with_capacity(displays.len());
+        for (idx, disp) in displays.iter().enumerate() {
+            let mut rgba = guard.frame.rgba.clone();
+            if idx > 0 {
+                let tint = ((idx * 73) % 200) as u8;
+                for px in rgba.chunks_exact_mut(4) {
+                    px[0] = px[0].wrapping_add(tint);
+                    px[2] = px[2].wrapping_add(tint.wrapping_mul(2));
+                }
+            }
+            frames.push(RawFrame {
+                width: guard.frame.width,
+                height: guard.frame.height,
+                rgba,
+                captured_at_us,
+                display_id: disp.display_id.clone(),
+            });
+        }
+        Ok(frames)
     }
 
     async fn inspect_ui_tree(&self, max_nodes: usize) -> anyhow::Result<UiTreeSnapshot> {
@@ -270,7 +337,43 @@ impl PlatformBackend for MockBackend {
     }
 
     async fn clear_overlay(&self) -> anyhow::Result<()> {
-        self.inner.lock().unwrap().hud_history.clear();
+        let mut guard = self.inner.lock().unwrap();
+        guard.hud_history.clear();
+        guard.virtual_cursors.clear();
+        guard.annotations.clear();
         Ok(())
+    }
+
+    async fn set_overlay_capture_excluded(&self, excluded: bool) -> anyhow::Result<()> {
+        self.inner.lock().unwrap().capture_excluded = excluded;
+        Ok(())
+    }
+
+    async fn update_virtual_cursor(&self, cmd: VirtualCursorArgs) -> anyhow::Result<()> {
+        self.inner.lock().unwrap().virtual_cursors.push(cmd);
+        Ok(())
+    }
+
+    async fn push_overlay_annotation(
+        &self,
+        _session_id: &str,
+        op: OverlayAnnotationOp,
+    ) -> anyhow::Result<()> {
+        self.inner.lock().unwrap().annotations.push(op);
+        Ok(())
+    }
+
+    async fn request_physical_confirm(
+        &self,
+        req: PhysicalConfirmRequest,
+    ) -> anyhow::Result<PhysicalConfirmResult> {
+        let (approved, physical_click_verified) = self.inner.lock().unwrap().confirm_result;
+        let nonce = physical_click_verified.then(|| format!("mock_nonce_{}", req.confirm_id));
+        Ok(PhysicalConfirmResult {
+            confirm_id: req.confirm_id,
+            approved,
+            physical_click_verified,
+            nonce,
+        })
     }
 }

@@ -28,7 +28,11 @@ pub struct ActiveControlSession {
 }
 
 impl ActiveControlSession {
-    pub fn to_lease_view(&self, perception_socket_path: Option<String>) -> SessionLeaseView {
+    pub fn to_lease_view(
+        &self,
+        perception_socket_path: Option<String>,
+        display_gen: u64,
+    ) -> SessionLeaseView {
         SessionLeaseView {
             session_id: self.session_id.clone(),
             owner_actor_id: self.owner_actor_id.clone(),
@@ -37,6 +41,7 @@ impl ActiveControlSession {
             scope: self.scope.clone(),
             stream_token: self.stream_token.clone(),
             perception_socket_path,
+            display_gen,
         }
     }
 }
@@ -46,6 +51,7 @@ pub enum SessionError {
     Conflict { owner_actor_id: String },
     Required(String),
     StaleFence(String),
+    StaleDisplayFence(String),
     Preempted(String),
 }
 
@@ -54,6 +60,7 @@ impl SessionError {
         match self {
             Self::Conflict { .. } | Self::Required(_) => MotorOutcome::SessionRequired,
             Self::StaleFence(_) => MotorOutcome::StaleSessionFence,
+            Self::StaleDisplayFence(_) => MotorOutcome::StaleDisplayFence,
             Self::Preempted(_) => MotorOutcome::PreemptedByHuman,
         }
     }
@@ -62,6 +69,7 @@ impl SessionError {
 #[derive(Debug)]
 pub struct SessionManager {
     active: Mutex<Option<ActiveControlSession>>,
+    active_display_id: Mutex<Option<String>>,
     next_control_gen: std::sync::atomic::AtomicU64,
     guard: Arc<GuardState>,
     perception_socket_path: Option<String>,
@@ -78,10 +86,26 @@ impl SessionManager {
     ) -> Self {
         Self {
             active: Mutex::new(None),
+            active_display_id: Mutex::new(None),
             next_control_gen: std::sync::atomic::AtomicU64::new(1),
             guard,
             perception_socket_path,
         }
+    }
+
+    pub async fn active_display_id(&self) -> Option<String> {
+        self.active_display_id.lock().await.clone()
+    }
+
+    /// Switches the active display and atomically advances `display_gen` so any
+    /// in-flight coordinates captured from the previous display are rejected.
+    pub async fn switch_active_display(&self, display_id: String) -> u64 {
+        let mut active = self.active_display_id.lock().await;
+        if active.as_deref() == Some(display_id.as_str()) {
+            return self.guard.current_display_gen();
+        }
+        *active = Some(display_id);
+        self.guard.bump_display_gen()
     }
 
     pub fn now_ms() -> u64 {
@@ -135,7 +159,10 @@ impl SessionManager {
             hud_active: false,
             stream_token: Self::mint_stream_token(),
         };
-        let view = session.to_lease_view(self.perception_socket_path.clone());
+        let view = session.to_lease_view(
+            self.perception_socket_path.clone(),
+            self.guard.current_display_gen(),
+        );
         *guard = Some(session);
         Ok(view)
     }
@@ -172,7 +199,10 @@ impl SessionManager {
             .unwrap_or(DEFAULT_SESSION_TTL_MS)
             .clamp(1_000, MAX_SESSION_TTL_MS);
         session.expires_at_ms = now_ms.saturating_add(ttl);
-        Ok(session.to_lease_view(self.perception_socket_path.clone()))
+        Ok(session.to_lease_view(
+            self.perception_socket_path.clone(),
+            self.guard.current_display_gen(),
+        ))
     }
 
     pub async fn release(
@@ -274,6 +304,14 @@ impl SessionManager {
                 "human input preempted active control session".into(),
             ));
         }
+        if let Some(expected_display_gen) = fence.expected_display_gen
+            && expected_display_gen != self.guard.current_display_gen()
+        {
+            return Err(SessionError::StaleDisplayFence(format!(
+                "expected display_gen {expected_display_gen}, current is {}",
+                self.guard.current_display_gen()
+            )));
+        }
         if let Some(deadline) = fence.deadline_ms
             && now_ms > deadline
         {
@@ -368,8 +406,25 @@ mod tests {
         let fence = ExecutionFence {
             session_id: lease.session_id.clone(),
             expected_control_gen: lease.control_gen,
+            expected_display_gen: Some(lease.display_gen),
+            source_frame_captured_at_us: None,
+            model_dispatched_at_us: None,
             deadline_ms: Some(5_000),
             advisory_goal_version: Some(1),
+        };
+        assert!(mgr.validate_fence("actor-a", &fence, 3_000).await.is_ok());
+
+        let switched_gen = mgr.switch_active_display("secondary".into()).await;
+        assert_eq!(switched_gen, lease.display_gen + 1);
+        assert!(matches!(
+            mgr.validate_fence("actor-a", &fence, 3_000)
+                .await
+                .unwrap_err(),
+            SessionError::StaleDisplayFence(_)
+        ));
+        let fence = ExecutionFence {
+            expected_display_gen: Some(switched_gen),
+            ..fence
         };
         assert!(mgr.validate_fence("actor-a", &fence, 3_000).await.is_ok());
 

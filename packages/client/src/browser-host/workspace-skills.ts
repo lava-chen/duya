@@ -65,7 +65,7 @@ export function workspaceSkillInventory(client: Pick<DuyaSessionClient, "listSes
 function missing(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const value = error as { code?: string; message?: string };
-  return value.code === "driver_error" && /no such file or directory|not a directory/i.test(value.message ?? "");
+  return value.code?.toLowerCase() === "driver_error" && /no such file or directory|not a directory/i.test(value.message ?? "");
 }
 
 export function skillMetadata(raw: string, fallback: string) {

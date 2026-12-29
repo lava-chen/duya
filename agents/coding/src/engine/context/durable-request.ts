@@ -92,6 +92,62 @@ function ordered(value: unknown): unknown {
   return data ? Object.fromEntries(Object.keys(data).sort().map(key => [key, ordered(data[key])])) : value;
 }
 
+/**
+ * Single-pass equivalent of `ordered(JSON.parse(JSON.stringify(value)))`.
+ * Preserves exact JSON serialization semantics (toJSON, boxed primitives,
+ * NaN/Infinity/-0, undefined/function/symbol filtering) with sorted keys.
+ */
+export function normalizeJsonValue(value: unknown, key = "", ancestors: Set<object> = new Set()): unknown {
+  let current = value;
+  if (current !== null && typeof current === "object" && typeof (current as { toJSON?: unknown }).toJSON === "function") {
+    current = (current as { toJSON: (propKey: string) => unknown }).toJSON(key);
+  }
+  if (current === null) return null;
+  if (current instanceof Number) current = Number(current);
+  else if (current instanceof String) current = String(current);
+  else if (current instanceof Boolean) current = current.valueOf();
+  const kind = typeof current;
+  if (kind === "number") return Number.isFinite(current) ? (Object.is(current, -0) ? 0 : current) : null;
+  if (kind === "string" || kind === "boolean") return current;
+  if (kind === "undefined" || kind === "function" || kind === "symbol") return undefined;
+  if (kind === "bigint") throw new TypeError("Do not know how to serialize a BigInt");
+  const obj = current as object;
+  if (ancestors.has(obj)) throw new TypeError("Converting circular structure to JSON");
+  ancestors.add(obj);
+  try {
+    if (Array.isArray(current)) {
+      const result = new Array<unknown>(current.length);
+      for (let i = 0; i < current.length; i++) {
+        const item = normalizeJsonValue(current[i], String(i), ancestors);
+        result[i] = item === undefined ? null : item;
+      }
+      return result;
+    }
+    const record = current as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    const result: Record<string, unknown> = {};
+    for (let i = 0; i < keys.length; i++) {
+      const prop = keys[i]!;
+      const propValue = normalizeJsonValue(record[prop], prop, ancestors);
+      if (propValue === undefined) continue;
+      if (prop === "__proto__") {
+        // Avoid invoking the Object.prototype.__proto__ setter so own data properties survive.
+        Object.defineProperty(result, prop, {
+          value: propValue,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        result[prop] = propValue;
+      }
+    }
+    return result;
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
 function fields(data: unknown): Record<string, unknown> | undefined {
   return data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : undefined;
 }
@@ -141,7 +197,7 @@ function read<T>(byHash: ReadonlyMap<Reference, string>, hash: Reference): T {
 function writer(existing: ReadonlyMap<Reference, string>) {
   const appendEntries: DraftEntryInput[] = [];
   const newContent = new Set<Reference>();
-  function put(value: unknown): Reference {
+  function putEncoded(value: unknown): { hash: Reference; encoded: string } {
     // Preserve schema property order across the Kernel's JSON round-trip.
     const encoded = json(value);
     const hash = hashText(encoded);
@@ -149,9 +205,12 @@ function writer(existing: ReadonlyMap<Reference, string>) {
       newContent.add(hash);
       appendEntries.push({ kind: CONTEXT_CONTENT, data: { hash, json: encoded } });
     }
-    return hash;
+    return { hash, encoded };
   }
-  return { appendEntries, put };
+  function put(value: unknown): Reference {
+    return putEncoded(value).hash;
+  }
+  return { appendEntries, put, putEncoded };
 }
 
 export function getContextBase(rt: Runtime, current: ContextBase): ContextBase {
@@ -165,26 +224,103 @@ export function getContextBase(rt: Runtime, current: ContextBase): ContextBase {
   return saved.revision === current.revision ? saved : current;
 }
 
+function updateObjectWithFields(hasher: ReturnType<typeof createHash>, baseObjectJson: string, append: () => void): void {
+  if (baseObjectJson === "{}") {
+    hasher.update("{");
+    append();
+    hasher.update("}");
+  } else {
+    hasher.update(baseObjectJson.slice(0, -1));
+    hasher.update(",");
+    append();
+    hasher.update("}");
+  }
+}
+
 function splitRequest(
-  request: ModelCompleteRequest, put: (value: unknown) => Reference, originals: ReadonlyMap<Reference, OriginalBlock>,
-): RequestParts {
+  request: ModelCompleteRequest,
+  put: (value: unknown) => Reference,
+  putEncoded: (value: unknown) => { hash: Reference; encoded: string },
+  originals: ReadonlyMap<Reference, OriginalBlock>,
+): { parts: RequestParts; hash: string } {
   const { system, messages, tools, ...parameters } = request;
+  const encodedParams = putEncoded(parameters);
+  const encodedSystem = system === undefined
+    ? undefined
+    : Array.isArray(system)
+      ? system.map(putEncoded)
+      : putEncoded(system);
   const messageGroups: Reference[] = [];
+  const messageJsonParts: Array<{ envelope: string; content: string[] }> = [];
   for (let start = 0; start < messages.length; start += MESSAGE_GROUP_SIZE) {
     messageGroups.push(put(messages.slice(start, start + MESSAGE_GROUP_SIZE)
-      .map(({ content, ...envelope }) => ({
-        envelope: put(envelope),
-        content: content.map(block => {
-          const hash = put(block);
-          return originals.get(hash) ?? hash;
-        }),
-      }))));
+      .map(({ content, ...envelope }) => {
+        const encodedEnvelope = putEncoded(envelope);
+        const contentJsons: string[] = [];
+        const contentRefs = content.map(block => {
+          const encodedBlock = putEncoded(block);
+          contentJsons.push(encodedBlock.encoded);
+          return originals.get(encodedBlock.hash) ?? encodedBlock.hash;
+        });
+        messageJsonParts.push({ envelope: encodedEnvelope.encoded, content: contentJsons });
+        return {
+          envelope: encodedEnvelope.hash,
+          content: contentRefs,
+        };
+      })));
   }
+  const encodedTools = tools === undefined ? undefined : tools.map(putEncoded);
+  // Hash the exact serialized request by streaming pre-encoded part strings so we never
+  // stringify every tool, system block, and message twice.
+  const hasher = createHash("sha256");
+  updateObjectWithFields(hasher, encodedParams.encoded, () => {
+    if (encodedSystem !== undefined) {
+      hasher.update('"system":');
+      if (Array.isArray(encodedSystem)) {
+        hasher.update("[");
+        for (let i = 0; i < encodedSystem.length; i++) {
+          if (i > 0) hasher.update(",");
+          hasher.update(encodedSystem[i]!.encoded);
+        }
+        hasher.update("]");
+      } else {
+        hasher.update(encodedSystem.encoded);
+      }
+      hasher.update(",");
+    }
+    hasher.update('"messages":[');
+    for (let i = 0; i < messageJsonParts.length; i++) {
+      if (i > 0) hasher.update(",");
+      const part = messageJsonParts[i]!;
+      updateObjectWithFields(hasher, part.envelope, () => {
+        hasher.update('"content":[');
+        for (let j = 0; j < part.content.length; j++) {
+          if (j > 0) hasher.update(",");
+          hasher.update(part.content[j]!);
+        }
+        hasher.update("]");
+      });
+    }
+    hasher.update("]");
+    if (encodedTools !== undefined) {
+      hasher.update(',"tools":[');
+      for (let i = 0; i < encodedTools.length; i++) {
+        if (i > 0) hasher.update(",");
+        hasher.update(encodedTools[i]!.encoded);
+      }
+      hasher.update("]");
+    }
+  });
   return {
-    parameters: put(parameters),
-    ...(system !== undefined ? { system: Array.isArray(system) ? system.map(put) : put(system) } : {}),
-    messageGroups,
-    ...(tools !== undefined ? { tools: tools.map(put) } : {}),
+    parts: {
+      parameters: encodedParams.hash,
+      ...(encodedSystem !== undefined
+        ? { system: Array.isArray(encodedSystem) ? encodedSystem.map(item => item.hash) : encodedSystem.hash }
+        : {}),
+      messageGroups,
+      ...(encodedTools !== undefined ? { tools: encodedTools.map(item => item.hash) } : {}),
+    },
+    hash: hasher.digest("hex"),
   };
 }
 
@@ -205,7 +341,10 @@ function assembleRequest(parts: RequestParts, get: <T>(hash: string) => T): Mode
 function normalizeRequest(request: ModelCompleteRequest): ModelCompleteRequest {
   // The Kernel transports JSON objects in key order. Normalize once so unchanged
   // conversation blocks can reference their original Entries across a restart.
-  const normalized = ordered(JSON.parse(json(request))) as ModelCompleteRequest;
+  const normalized = normalizeJsonValue(request) as ModelCompleteRequest | undefined;
+  if (!normalized || typeof normalized !== "object") {
+    throw new Error("Invalid durable model context value");
+  }
   const { system, messages, tools, ...parameters } = normalized;
   return {
     ...parameters,
@@ -282,10 +421,10 @@ export async function persistModelRequest(
 ): Promise<{ record: DurableModelRequest; request: ModelCompleteRequest }> {
   const request = normalizeRequest(input);
   const { byId, byHash, originals } = index(rt);
-  const { put, appendEntries } = writer(byHash);
+  const { put, putEncoded, appendEntries } = writer(byHash);
   const head = rt.headEntryId;
   const baseState = options.controlState ?? rt.state;
-  const parts = splitRequest(request, put, originals);
+  const { parts, hash } = splitRequest(request, put, putEncoded, originals);
   let contextVersion = baseState.modelContextVersion ?? null;
   if (options.context) {
     const previous = contextVersion ? byId.get(contextVersion) : undefined;
@@ -339,7 +478,7 @@ export async function persistModelRequest(
     ...(options.workspaceSources ? { workspaceSources: options.workspaceSources } : {}),
     ...(options.requiredTools?.length ? { requiredTools: options.requiredTools } : {}),
     parts,
-    hash: hashText(json(request)),
+    hash,
     estimates: options.estimates,
   };
   appendEntries.push({ entryId: requestId, kind: MODEL_REQUEST, data: record as unknown as JsonValue });

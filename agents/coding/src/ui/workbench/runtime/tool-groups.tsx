@@ -1,5 +1,5 @@
-import { displayViewImageResult, VIEW_IMAGE_TOOL } from "../../../presentation/index.js";
-import React from "react";
+import { displayViewImageResult, VIEW_IMAGE_TOOL, viewImageReceipt } from "../../../presentation/index.js";
+import React, { useState } from "react";
 import { AnsiOutput, CodeBlock, ToolTimelineGroup, ToolTimelineItem } from "@duya/ui/agent";
 import { Disclosure } from "@duya/ui/primitives";
 import type { SessionMcpTarget } from "@duya/plugin/session";
@@ -11,6 +11,7 @@ import styles from "./tool-groups.module.css";
 import { EditCounts, EditPreview, editPreview, writePreview } from "./edit-preview";
 import { SubagentNameLink } from "../../subagent-name-link";
 import { workspaceFilePath } from "../workspace-file-path";
+import { useViewImageUrls, ViewImageBody, ViewImageLightbox, ViewImageThumb, type ToolImageItem } from "./view-image-preview";
 
 type ToolRow = {
   key: string;
@@ -202,6 +203,7 @@ export function appendStreamingTools(
 const tools: Readonly<Record<string, readonly [zh: string, en: string]>> = {
   ask_user: ["询问", "Question"],
   read: ["读取", "Read"], write: ["写入", "Wrote"], edit: ["编辑", "Edited"],
+  [VIEW_IMAGE_TOOL]: ["查看", "Viewed"],
   code_mode: ["批量读取", "Code Mode"], bash: ["运行命令", "Ran command"], grep: ["搜索", "Searched"], glob: ["查找", "Listed files"],
 };
 
@@ -235,7 +237,7 @@ function labelFor(row: ToolRow, zh: boolean) {
   }
   const word = unchangedFileTool(row) ? (zh ? "无需改动" : "No changes") : tools[row.name]?.[zh ? 0 : 1] ?? row.name;
   const input = inputLabel(row);
-  const subject = input && ["read", "write", "edit"].includes(row.name)
+  const subject = input && ["read", "write", "edit", VIEW_IMAGE_TOOL].includes(row.name)
     ? input.split(/[\\/]/).filter(Boolean).at(-1) ?? input
     : input;
   return { word, subject };
@@ -275,6 +277,11 @@ function summaryFor(rows: ToolRow[], zh: boolean, openSubagent?: (id: string) =>
     const word = tools[name][zh ? 0 : 1];
     if (name === "ask_user") return items.length === 1 ? word : (zh ? `${items.length} 项询问` : `${items.length} questions`);
     if (name === "bash") return zh ? `运行了 ${items.length} 条命令` : `Ran ${items.length} ${items.length === 1 ? "command" : "commands"}`;
+    if (name === VIEW_IMAGE_TOOL) {
+      const subject = items.length === 1 ? labelFor(items[0], zh).subject : undefined;
+      return subject ? `${word} ${subject}`
+        : zh ? `${word} ${items.length} 张图片` : `${word} ${items.length} ${items.length === 1 ? "image" : "images"}`;
+    }
     const subject = items.length === 1 && ["read", "write", "edit"].includes(name) ? labelFor(items[0], zh).subject : undefined;
     return subject ? `${word} ${subject}`
       : zh ? `${word} ${items.length} 项` : `${word} ${items.length} ${items.length === 1 ? "item" : "items"}`;
@@ -334,9 +341,42 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile, openSubage
     }
     return sum;
   }, { additions: 0, removals: 0 });
+  const rawImages = rows.flatMap(row => {
+    if (row.name !== VIEW_IMAGE_TOOL || row.result?.ok !== true) return [];
+    const receipt = viewImageReceipt(row.result.output);
+    if (!receipt) return [];
+    const { word, subject } = labelFor(row, zh);
+    return [{ rowKey: row.key, filename: subject ?? "", actionLabel: word, receipt }];
+  });
+  const imageItems: ToolImageItem[] = rawImages.map((item, pos) => ({
+    ...item, index: pos + 1, total: rawImages.length,
+  }));
+  const imageByRowKey = new Map(imageItems.map((item, pos) => [item.rowKey, { item, pos }]));
+  const imageUrls = useViewImageUrls(imageItems);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const activeLightbox = lightboxIndex !== null && lightboxIndex < imageItems.length ? lightboxIndex : null;
+  const visibleGroupImages = imageItems.slice(-3);
+  const overflowGroupImages = imageItems.length - visibleGroupImages.length;
+  const groupTrailing = imageItems.length > 0 ? (
+    <div className={styles.groupThumbStrip} data-duya-tool-images>
+      {overflowGroupImages > 0 && <span className={styles.groupThumbOverflow}>+{overflowGroupImages}</span>}
+      {visibleGroupImages.map(item => (
+        <ViewImageThumb
+          key={item.rowKey}
+          item={item}
+          src={imageUrls[item.rowKey]}
+          variant="group"
+          zh={zh}
+          disabledHover={activeLightbox !== null}
+          onOpen={() => setLightboxIndex(item.index - 1)}
+        />
+      ))}
+    </div>
+  ) : undefined;
   return <div className={styles.group} data-duya-tool-run data-failed={rows.some(row => row.result?.ok === false) || undefined}>
     <ToolTimelineGroup summary="" meta={<><span className={styles.linkedSummary}>{summary}</span>
-      {(totals.additions || totals.removals) ? <EditCounts {...totals} hint={rows.some(row => row.name === "write" && row.result?.ok) ? writtenHint : undefined} /> : undefined}</>}>
+      {(totals.additions || totals.removals) ? <EditCounts {...totals} hint={rows.some(row => row.name === "write" && row.result?.ok) ? writtenHint : undefined} /> : undefined}</>}
+      trailing={groupTrailing}>
       {rows.map((row, index) => {
         const result = row.result;
         const failed = result?.ok === false;
@@ -349,16 +389,26 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile, openSubage
         const spawn = row.name === "spawn_agent";
         const brief = spawn ? text(result?.ok ? record(result.output) : undefined, "taskBrief") ?? text(row.input, "taskBrief") : undefined;
         const known = Object.hasOwn(tools, row.name);
-        const toolPath = ["read", "write", "edit"].includes(row.name) ? inputLabel(row) : undefined;
+        const toolPath = ["read", "write", "edit", VIEW_IMAGE_TOOL].includes(row.name) ? inputLabel(row) : undefined;
         const file = workspace && toolPath ? workspaceFilePath(toolPath, workspace) : undefined;
         const from = row.name === "read" ? row.input?.startLine : undefined;
         const line = typeof from === "number" && Number.isSafeInteger(from) && from > 0 ? from : undefined;
         const edit = edits[index];
+        const rowImage = imageByRowKey.get(row.key);
         const actorId = spawnedActorId(row);
         const link = actorId && subject && openSubagent
           ? <SubagentNameLink name={subject} chinese={zh} open={() => openSubagent(actorId)} /> : undefined;
-        return <ToolTimelineItem key={row.key} meta={link ?? (edit?.exact && (edit.additions || edit.removals)
-          ? <EditCounts {...edit} hint={row.name === "write" ? writtenHint : undefined} /> : undefined)} label={word} summary={link ? undefined : subject}
+        return <ToolTimelineItem key={row.key} meta={rowImage ? (
+          <ViewImageThumb
+            item={rowImage.item}
+            src={imageUrls[row.key]}
+            variant="row"
+            zh={zh}
+            disabledHover={activeLightbox !== null}
+            onOpen={() => setLightboxIndex(rowImage.pos)}
+          />
+        ) : (link ?? (edit?.exact && (edit.additions || edit.removals)
+          ? <EditCounts {...edit} hint={row.name === "write" ? writtenHint : undefined} /> : undefined))} label={word} summary={link ? undefined : subject}
           status={failed ? "error" : result ? "success" : "pending"}
           statusLabel={failed ? (zh ? "失败" : "Failed") : mcp ? result
             ? (zh ? "已完成" : "Completed") : (zh ? "等待结果" : "Awaiting result") : undefined} defaultOpen={false}>
@@ -373,7 +423,8 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile, openSubage
           {edit && <EditPreview preview={edit} write={row.name === "write"} path={toolPath} open={file && openFile ? () => openFile(file) : undefined} zh={zh} />}
           {spawn && brief && <div>{brief}</div>}
           {spawn && !brief && result?.ok && <span>{zh ? "子 Agent 已启动。" : "Subagent started."}</span>}
-          {!edit && (!spawn || !result) && (result ? (
+          {rowImage && <ViewImageBody item={rowImage.item} src={imageUrls[row.key]} zh={zh} onOpen={() => setLightboxIndex(rowImage.pos)} />}
+          {!edit && !rowImage && (!spawn || !result) && (result ? (
             row.name === "tool_search" ? <McpDiscoveryResult result={result} zh={zh} />
               : mcp && failed && result.error ? null
               : (known || mcp) ? <AnsiOutput text={outputFor(result) || (zh ? "无输出" : "No output")} />
@@ -383,5 +434,15 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile, openSubage
         </ToolTimelineItem>;
       })}
     </ToolTimelineGroup>
+    {activeLightbox !== null && (
+      <ViewImageLightbox
+        items={imageItems}
+        urls={imageUrls}
+        index={activeLightbox}
+        zh={zh}
+        onIndexChange={setLightboxIndex}
+        onClose={() => setLightboxIndex(null)}
+      />
+    )}
   </div>;
 }

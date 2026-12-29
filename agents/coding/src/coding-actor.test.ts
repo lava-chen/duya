@@ -289,7 +289,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
     expect(JSON.stringify(modelRequests[0]!.system)).not.toContain("<project_memory>");
     const tools = modelRequests[0]!.tools!;
-    expect(tools.map((t) => t.name)).toEqual(["read", "view_image", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "bash_wait", "process", "git_status", "git_diff", "deliver_file"]);
+    expect(tools.map((t) => t.name)).toEqual(["read", "view_image", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "bash_wait", "process", "deliver_file"]);
     expect(tools[tools.length - 1]?.cacheHint).toBe("prefix_boundary");
 
     // Static system prefix (L1+L2) must not contain runtime cwd/date/environment metadata.

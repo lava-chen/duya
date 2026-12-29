@@ -79,7 +79,7 @@ async fn invoke(
         max_response_bytes: None,
         process_env_allowlist: request.grant.as_ref().and_then(|grant| grant.constraints.allowed_env_vars.clone()),
         environment: Some(environment.clone()),
-        effective_policy: Some(policy),
+        effective_policy: Some(std::sync::Arc::new(policy)),
     };
     let result = match request.resource.as_str() {
         "/fs" => {

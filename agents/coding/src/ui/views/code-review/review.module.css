@@ -61,20 +61,94 @@
     font: .75rem/1.55 var(--duya-font-sans); color: var(--duya-text-secondary); background: var(--duya-bg-surface); user-select: none;
   }
   .unifiedLine, .splitLine, .pair { display: grid; min-block-size: 1.55em; }
-  .unifiedLine { grid-template-columns: 5ch 5ch 2ch minmax(0, 1fr); }
+  .unifiedLine { grid-template-columns: 20px 5ch 5ch 2ch minmax(0, 1fr); }
   .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .splitLine { grid-template-columns: 5ch minmax(0, 1fr); }
+  .splitLine { grid-template-columns: 20px 5ch minmax(0, 1fr); }
   .splitLine + .splitLine { border-inline-start: 1px solid var(--duya-border-subtle); }
+  .lineAdd {
+    display: inline-flex; align-items: center; justify-content: center;
+    inline-size: 16px; block-size: 16px; align-self: center; justify-self: center;
+    padding: 0; border: 0; border-radius: var(--duya-radius-control);
+    background: var(--duya-accent); color: var(--duya-on-accent);
+    cursor: pointer; opacity: 0; user-select: none;
+  }
+  .unifiedLine:hover .lineAdd, .splitLine:hover .lineAdd, .lineAdd:focus-visible { opacity: 1; }
+  .lineAdd:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: 1px; }
   .lineNumber { padding-inline-end: var(--duya-space-1); text-align: end; color: var(--duya-text-secondary); user-select: none; }
   .marker { text-align: center; user-select: none; }
   .patch code { padding-inline: var(--duya-space-1); font: inherit; tab-size: 4; white-space: pre; min-inline-size: 0; overflow: hidden; }
   .patch[data-wrap="true"] code { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .patch[data-wrap="false"][data-layout="unified"] .unifiedLine { min-inline-size: 100%; inline-size: max-content; grid-template-columns: 5ch 5ch 2ch auto; }
+  .patch[data-wrap="false"][data-layout="unified"] .unifiedLine { min-inline-size: 100%; inline-size: max-content; grid-template-columns: 20px 5ch 5ch 2ch auto; }
   .patch[data-wrap="false"] .splitLine code { overflow: auto; }
   .patch [data-kind="add"] { --diff-color: var(--duya-success); }
   .patch [data-kind="remove"] { --diff-color: var(--duya-danger); }
   .patch :is([data-kind="add"], [data-kind="remove"]) { background: color-mix(in srgb, var(--diff-color) 16%, transparent); }
   .patch :is([data-kind="add"], [data-kind="remove"]) .marker { color: var(--diff-color); }
+  .patch [data-selected-range="true"] {
+    background: color-mix(in srgb, var(--duya-accent) 18%, transparent);
+    box-shadow: inset 2px 0 0 var(--duya-accent);
+  }
   .patch [data-kind="gap"] { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--duya-border-subtle) 5px 6px); }
   .word { background: color-mix(in srgb, var(--diff-color, var(--duya-accent)) 28%, transparent); color: inherit; }
+  .inlineCommentSlot {
+    display: flex; flex-direction: column; gap: var(--duya-space-2);
+    padding: var(--duya-space-2) var(--duya-space-3);
+    background: var(--duya-bg-surface);
+    border-block: 1px solid var(--duya-border-subtle);
+    font-family: var(--duya-font-sans);
+    user-select: text;
+  }
+  .commentCard {
+    display: flex; flex-direction: column; gap: var(--duya-space-1);
+    padding: var(--duya-space-2) var(--duya-space-3);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-item);
+    background: var(--duya-bg-elevated);
+    color: var(--duya-text-primary);
+  }
+  .commentDraft { border-color: color-mix(in srgb, var(--duya-accent) 55%, var(--duya-border-subtle)); }
+  .commentHeader {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: var(--duya-space-2); min-block-size: var(--duya-btn-icon-size);
+  }
+  .commentHeader > span:last-child { display: inline-flex; align-items: center; gap: 2px; }
+  .commentMeta {
+    display: inline-flex; align-items: center; gap: var(--duya-space-1);
+    font-size: var(--duya-type-meta-size); font-weight: var(--duya-weight-emphasis);
+    color: var(--duya-text-secondary); font-variant-numeric: tabular-nums;
+  }
+  .commentSentPill {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 1px var(--duya-space-2);
+    border-radius: var(--duya-radius-pill);
+    background: color-mix(in srgb, var(--duya-success) 16%, transparent);
+    color: var(--duya-success);
+    font-size: var(--duya-type-meta-size);
+  }
+  .commentBody {
+    margin: 0; font-size: var(--duya-type-control-size); line-height: var(--duya-type-body-leading);
+    color: var(--duya-text-primary); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .commentTextarea {
+    inline-size: 100%; min-block-size: 4.5rem; resize: vertical;
+    padding: var(--duya-space-2);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-control);
+    background: var(--duya-bg-stage);
+    color: var(--duya-text-primary);
+    font: var(--duya-type-control-size)/var(--duya-type-body-leading) var(--duya-font-sans);
+    user-select: text;
+  }
+  .commentTextarea:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -1px; }
+  .commentFooter { display: flex; align-items: center; justify-content: flex-end; gap: var(--duya-space-1); }
+  .commentBadge {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    min-inline-size: 1.125rem; block-size: 1.125rem; padding-inline: var(--duya-space-1);
+    border-radius: var(--duya-radius-pill);
+    background: color-mix(in srgb, var(--duya-accent) 18%, transparent);
+    color: var(--duya-accent);
+    font-size: 0.6875rem; font-weight: var(--duya-weight-emphasis);
+    font-variant-numeric: tabular-nums;
+  }
+  .sendButton { flex: none; white-space: nowrap; font-size: var(--duya-type-meta-size); }
 }

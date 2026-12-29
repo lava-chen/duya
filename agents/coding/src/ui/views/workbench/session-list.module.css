@@ -57,6 +57,7 @@
 
   .forkIndicator { display: inline-flex; flex: none; color: var(--duya-text-secondary); }
   .sessionTitle {
+    flex: 1;
     font-size: var(--duya-type-control-size);
     line-height: var(--duya-type-control-leading);
     min-inline-size: 0;
@@ -73,40 +74,23 @@
     background: var(--duya-text-secondary);
     opacity: .45;
   }
-  .statusDot[data-state="running"] { position: relative; background: var(--duya-accent); opacity: 1; }
+  .statusDot[data-state="running"] { position: relative; background: transparent; opacity: 1; }
 
   @media (prefers-reduced-motion: no-preference) {
-    .statusDot[data-state="running"] { background: transparent; }
-
     .statusDot[data-state="running"]::before {
       content: "";
       position: absolute;
       inset: 0;
-      border-radius: inherit;
-      background: var(--duya-accent);
+      border: 1px solid color-mix(in srgb, var(--duya-accent) 28%, transparent);
+      border-top-color: var(--duya-accent);
+      border-radius: 50%;
       pointer-events: none;
-      animation: sessionActivityBeat 1.35s ease-in-out infinite;
-    }
-
-    .statusDot[data-state="running"]::after {
-      content: "";
-      position: absolute;
-      inset: -1px;
-      border: 1px solid var(--duya-accent);
-      border-radius: inherit;
-      pointer-events: none;
-      animation: sessionActivityPulse 1.35s ease-out infinite;
+      animation: sessionActivitySpin .9s linear infinite;
     }
   }
 
-  @keyframes sessionActivityBeat {
-    0%, 100% { transform: scale(1); filter: brightness(1); }
-    42% { transform: scale(1.45); filter: brightness(1.45); }
-  }
-
-  @keyframes sessionActivityPulse {
-    0% { opacity: .85; transform: scale(.9); }
-    75%, 100% { opacity: 0; transform: scale(2.15); }
+  @keyframes sessionActivitySpin {
+    to { transform: rotate(1turn); }
   }
   .statusDot[data-state="failed"] { background: var(--duya-danger, #b84242); opacity: 1; }
   .statusDot[data-state="draft"] { background: transparent; box-shadow: inset 0 0 0 1px var(--duya-text-secondary); }
@@ -126,6 +110,14 @@
     line-height: var(--duya-type-meta-leading);
     font-variant-numeric: tabular-nums;
   }
+
+  /* Reclaim empty quick-action slots until the row is hovered or focused. */
+  .sessionRow:not(:hover):not(:focus-within) :global(.duya-trailing-slots) {
+    grid-template-columns: 0 0 var(--duya-action-cell-width);
+    gap: 0;
+  }
+  .sessionRow:not(:hover):not(:focus-within) :global(.duya-action-cell:nth-child(-n + 2)) { display: none; }
+  .sessionRow:not(:hover):not(:focus-within) :global(.duya-action-cell:last-child) { grid-column: 3; justify-self: end; }
 
   /* Quick actions own their own cells: hidden until hover, never shifting the title or the time. */
   .quick { visibility: hidden; }

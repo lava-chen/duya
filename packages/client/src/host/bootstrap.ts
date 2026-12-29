@@ -178,35 +178,94 @@ export async function ensureLocalHost(
   // Protection belongs to this client, even when a different compatible client owns the provider.
   // Otherwise the first owner's shutdown could let stdio start under a surviving protected client.
   let mcp: McpHostHandle | null = null;
-  let providers: Awaited<ReturnType<typeof ensureModelProviders>>;
-  try {
+  let providers: Awaited<ReturnType<typeof ensureModelProviders>> | undefined;
+
+  async function cleanupOnStartupError(
+    initialFailures: unknown[],
+    infrastructure?: InfrastructureServices,
+  ): Promise<never> {
+    const failures = [...initialFailures];
+    if (infrastructure) {
+      try { await infrastructure.close(); } catch (failure) { failures.push(failure); }
+    }
+    try { await mcp?.stop(); } catch (failure) { failures.push(failure); }
+    try { if (options.ephemeral && providers) await providers.stop(); } catch (failure) { failures.push(failure); }
+    releaseProtection?.();
+    client.close();
+    try { if (options.ephemeral) await daemon.stop(); } catch (failure) { failures.push(failure); }
+    if (failures.length > 1) throw new AggregateError(failures, "Host service activation and cleanup failed");
+    throw failures[0];
+  }
+
+  const startMcpPhase = async (): Promise<void> => {
     if (protectedMcp) releaseProtection = acquireMcpExecutionLease(dataDir, "protected");
     if (protectedMcp || options.enableMcp === true || mcpServers.length > 0) {
       mcp = await startMcp(mcpServers);
     }
     if (protectedMcp && !mcp) {
-      // Another protected client may still be binding the shared UDS.
-      for (let attempt = 0; attempt < 10 && !mcp && !await hasProtectedMcpOwner(dataDir); attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 45));
+      // Another protected client may still be binding the shared UDS; use fast exponential backoff within the 450ms budget.
+      const retryDeadline = Date.now() + 450;
+      let retryMs = 5;
+      while (!mcp && Date.now() < retryDeadline && !await hasProtectedMcpOwner(dataDir)) {
+        const remaining = retryDeadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise(resolve => setTimeout(resolve, Math.min(retryMs, remaining)));
+        retryMs = Math.min(retryMs * 2, 45);
         mcp = await startMcp(mcpServers);
       }
     }
     if (protectedMcp && !mcp && !await hasProtectedMcpOwner(dataDir)) {
       throw new Error("Cannot verify isolation for the existing local MCP Host. Close the other Duya Host and retry.");
     }
-    providers = await ensureModelProviders({
-      client, dataDir, profiles, runtime: options.runtime,
-      ephemeral: options.ephemeral, fetchImpl: options.fetchImpl,
-    });
-  } catch (error) {
-    try { await mcp?.stop(); }
-    finally {
-      releaseProtection?.();
-      client.close();
-      if (options.ephemeral) await daemon.stop();
-    }
-    throw error;
+  };
+
+  const startProvidersPhase = async () => ensureModelProviders({
+    client, dataDir, profiles, runtime: options.runtime,
+    ephemeral: options.ephemeral, fetchImpl: options.fetchImpl,
+  });
+
+  const registerHarnessesPhase = async (): Promise<void> => {
+    await Promise.all(orderedHarnesses.map((registration) => {
+      const spec = !options.ephemeral &&
+        registration.spec.type === "command" &&
+        registration.spec.program === process.execPath &&
+        registration.spec.env.DUYA_HARNESS_WARM_POOL === undefined
+        ? {
+          ...registration.spec,
+          env: { ...registration.spec.env, DUYA_HARNESS_WARM_POOL: "1" },
+        }
+        : registration.spec;
+      return client.harnesses.register(
+        registration.name,
+        spec,
+        registration.contractSlots ? { contractSlots: registration.contractSlots } : undefined,
+      );
+    }));
+  };
+
+  // Run MCP startup, model provider setup, and harness template registration concurrently
+  // so cold-start latency is bounded by the slowest independent step.
+  const [mcpResult, providersResult, harnessesResult] = await Promise.allSettled([
+    startMcpPhase(),
+    startProvidersPhase(),
+    registerHarnessesPhase(),
+  ]);
+  const startupFailures: unknown[] = [];
+  if (mcpResult.status === "rejected") {
+    startupFailures.push(mcpResult.reason);
   }
+  if (providersResult.status === "rejected") {
+    startupFailures.push(providersResult.reason);
+  } else {
+    providers = providersResult.value;
+  }
+  if (harnessesResult.status === "rejected") {
+    startupFailures.push(harnessesResult.reason);
+  }
+  if (startupFailures.length > 0 || providersResult.status !== "fulfilled") {
+    return await cleanupOnStartupError(startupFailures);
+  }
+  const activeProviders = providersResult.value;
   let mcpOps: Promise<unknown> = Promise.resolve();
   let disposed = false;
   function refreshUserMcp(id: string): Promise<boolean> {
@@ -231,24 +290,9 @@ export async function ensureLocalHost(
   const infrastructure = new InfrastructureServices(new Map([...options.infrastructure?.factories ?? []].map(([id, factory]) =>
     [id, ((signal: AbortSignal) => factory({ client, dataDir, socketPath: daemon.socketPath }, signal)) satisfies InfrastructureServiceFactory])));
   try {
-    for (const registration of orderedHarnesses) {
-      await client.harnesses.register(
-        registration.name,
-        registration.spec,
-        registration.contractSlots ? { contractSlots: registration.contractSlots } : undefined,
-      );
-    }
     await infrastructure.reconcile(options.infrastructure?.activePluginIds ?? []);
   } catch (error) {
-    const failures: unknown[] = [error];
-    try { await infrastructure.close(); } catch (failure) { failures.push(failure); }
-    try { await mcp?.stop(); } catch (failure) { failures.push(failure); }
-    try { if (options.ephemeral) await providers.stop(); } catch (failure) { failures.push(failure); }
-    releaseProtection?.();
-    client.close();
-    try { if (options.ephemeral) await daemon.stop(); } catch (failure) { failures.push(failure); }
-    if (failures.length > 1) throw new AggregateError(failures, "Host service activation and cleanup failed");
-    throw error;
+    return await cleanupOnStartupError([error], infrastructure);
   }
 
   return {
@@ -273,7 +317,7 @@ export async function ensureLocalHost(
         try { await infrastructure.close(); }
         finally {
           try { if (mcp) await mcp.stop(); }
-          finally { if (options.ephemeral) await providers.stop(); }
+          finally { if (options.ephemeral) await activeProviders.stop(); }
         }
       } finally {
         releaseProtection?.();

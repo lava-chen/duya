@@ -1,6 +1,7 @@
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import type { MarginSuggestion } from "../protocol.js";
+import { computeInlineDiff, createAiReviewBar, renderInlineDiffSpan } from "./inline-diff.js";
 import styles from "./notebook.module.css";
 
 type Rewrite = MarginSuggestion & { patch: NonNullable<MarginSuggestion["patch"]> };
@@ -19,7 +20,30 @@ export function isInlineCard(item: MarginSuggestion): item is InlineCard {
   return isInlineRewrite(item) || isInlineDraft(item);
 }
 
-class RewriteWidget extends WidgetType {
+class InlineDiffSpanWidget extends WidgetType {
+  constructor(
+    private readonly expectedText: string,
+    private readonly replacement: string,
+    private readonly zh: boolean,
+  ) {
+    super();
+  }
+
+  eq(other: InlineDiffSpanWidget) {
+    return (
+      this.expectedText === other.expectedText &&
+      this.replacement === other.replacement &&
+      this.zh === other.zh
+    );
+  }
+
+  toDOM(view: EditorView) {
+    const ops = computeInlineDiff(this.expectedText, this.replacement);
+    return renderInlineDiffSpan(view.dom.ownerDocument, ops, this.zh);
+  }
+}
+
+class RewriteBarWidget extends WidgetType {
   constructor(
     private readonly item: InlineCard,
     private readonly zh: boolean,
@@ -28,92 +52,72 @@ class RewriteWidget extends WidgetType {
     private readonly protect?: (term: string, item: InlineCard) => void,
   ) { super(); }
 
-  eq(other: RewriteWidget) {
+  eq(other: RewriteBarWidget) {
     return this.item === other.item && this.zh === other.zh;
   }
 
   toDOM(view: EditorView) {
     const doc = view.dom.ownerDocument;
-    const card = doc.createElement("div");
-    card.className = styles.inlineRewrite;
-    card.setAttribute("role", "group");
     const rewrite = isInlineRewrite(this.item);
-    card.setAttribute(
-      "aria-label",
-      rewrite
+    const firstEdit = rewrite ? this.item.patch.edits[0] : undefined;
+    const isPureDelete = Boolean(rewrite && this.item.patch.edits.every(edit => edit.replacement === ""));
+
+    const extraActions: Array<{ label: string; onClick: () => void }> = [];
+    if (rewrite && this.protect) {
+      const term = firstEdit?.expected_text.trim();
+      if (term && term.length <= 24 && !/[\r\n]/.test(term) && firstEdit?.replacement !== "") {
+        extraActions.push({
+          label: this.zh ? "保护此词" : "Protect term",
+          onClick: () => this.protect?.(term, this.item),
+        });
+      }
+    }
+
+    const summary = rewrite
+      ? (this.item.note.trim() || firstEdit?.replacement || (this.zh ? "已生成改写建议。" : "Rewrite suggestion ready."))
+      : (this.zh ? "AI 草稿预览" : "AI draft preview");
+
+    const bar = createAiReviewBar(doc, {
+      ariaLabel: rewrite
         ? (this.zh ? "行内改写建议" : "Inline rewrite suggestion")
         : (this.zh ? "AI 草稿预览" : "AI draft preview"),
-    );
-    card.setAttribute("contenteditable", "false");
+      summary,
+      showDeleteTag: isPureDelete,
+      deleteTagText: this.zh ? "删除此处" : "Remove this text",
+      acceptLabel: rewrite ? (this.zh ? "应用" : "Apply") : (this.zh ? "替换指令" : "Replace directive"),
+      acceptTooltip: rewrite ? (this.zh ? "接受" : "Accept") : (this.zh ? "替换指令" : "Replace"),
+      rejectLabel: this.zh ? "忽略" : "Dismiss",
+      rejectTooltip: this.zh ? "忽略" : "Dismiss",
+      extraActions,
+      onAccept: () => this.accept(this.item),
+      onReject: () => this.dismiss(this.item),
+      onKeyDown: event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          this.dismiss(this.item);
+          view.focus();
+        }
+      },
+    });
 
-    if (rewrite) {
-      for (const edit of this.item.patch.edits) {
-        const diff = doc.createElement("div");
-        diff.className = styles.inlineRewriteDiff;
-        const old = doc.createElement("del");
-        old.textContent = edit.expected_text;
-        const arrow = doc.createElement("span");
-        arrow.textContent = "→";
-        arrow.setAttribute("aria-hidden", "true");
-        const replacement = doc.createElement("ins");
-        replacement.textContent = edit.replacement || (this.zh ? "删除此处" : "Remove this text");
-        diff.append(old, arrow, replacement);
-        card.append(diff);
-      }
-      const noteText = this.item.note.trim();
-      const firstEdit = this.item.patch.edits[0];
-      if (noteText && noteText !== firstEdit?.replacement?.trim() && noteText !== firstEdit?.expected_text?.trim()) {
-        const note = doc.createElement("p");
-        note.className = styles.inlineRewriteNote;
-        note.textContent = noteText;
-        card.append(note);
-      }
-    } else if (this.item.draft) {
+    if (!rewrite && this.item.draft) {
+      const wrap = doc.createElement("div");
+      wrap.className = styles.inlineDraftWrap;
+      wrap.setAttribute("role", "group");
+      wrap.setAttribute("aria-label", this.zh ? "AI 草稿预览" : "AI draft preview");
+      wrap.setAttribute("contenteditable", "false");
+      bar.removeAttribute("role");
+      bar.removeAttribute("aria-label");
+      wrap.append(bar);
       const preview = doc.createElement("p");
       preview.className = styles.inlineDraftPreview;
       preview.textContent = this.item.draft;
-      card.append(preview);
+      wrap.append(preview);
+      return wrap;
     }
 
-    const actions = doc.createElement("div");
-    actions.className = styles.inlineRewriteActions;
-    const primaryLabel = rewrite ? (this.zh ? "应用" : "Apply") : (this.zh ? "替换指令" : "Replace directive");
-    for (const [index, [label, run]] of ([
-      [primaryLabel, this.accept],
-      [this.zh ? "忽略" : "Dismiss", this.dismiss],
-    ] as const).entries()) {
-      const button = doc.createElement("button");
-      button.type = "button";
-      button.className = index === 0 ? `${styles.marginBtn} ${styles.inlineRewriteApply}` : styles.marginBtn;
-      button.textContent = label;
-      if (index === 0) button.title = "Alt+Enter";
-      // Keep editor focus/selection when clicking, but leave keyboard activation available.
-      button.addEventListener("mousedown", event => event.preventDefault());
-      button.addEventListener("click", () => run(this.item));
-      actions.append(button);
-    }
-    if (rewrite && this.protect) {
-      const term = this.item.patch.edits[0]?.expected_text.trim();
-      if (term && term.length <= 24 && !/[\r\n]/.test(term) && this.item.patch.edits[0]?.replacement !== "") {
-        const protectBtn = doc.createElement("button");
-        protectBtn.type = "button";
-        protectBtn.className = styles.marginBtn;
-        protectBtn.textContent = this.zh ? "保护此词" : "Protect term";
-        protectBtn.addEventListener("mousedown", event => event.preventDefault());
-        protectBtn.addEventListener("click", () => this.protect?.(term, this.item));
-        actions.append(protectBtn);
-      }
-    }
-    card.addEventListener("keydown", event => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        this.dismiss(this.item);
-        view.focus();
-      }
-    });
-    card.append(actions);
-    return card;
+    return bar;
   }
 }
 
@@ -149,14 +153,15 @@ export function showInlineRewrites(
           !Number.isInteger(edit.to_offset) || edit.from_offset < 0 || edit.from_offset > edit.to_offset ||
           edit.to_offset > anchor.length || anchor.slice(edit.from_offset, edit.to_offset) !== edit.expected_text)) return [];
       return [
+        Decoration.widget({ widget: new RewriteBarWidget(item, zh, accept, dismiss, protect), block: true, side: -1 }).range(from),
         ...item.patch.edits.filter(edit => edit.from_offset < edit.to_offset).map(edit =>
-          Decoration.mark({ class: styles.inlineRewriteSource }).range(from + edit.from_offset, from + edit.to_offset)),
-        Decoration.widget({ widget: new RewriteWidget(item, zh, accept, dismiss, protect), block: true, side: 1 }).range(to),
+          Decoration.replace({ widget: new InlineDiffSpanWidget(edit.expected_text, edit.replacement, zh) })
+            .range(from + edit.from_offset, from + edit.to_offset)),
       ];
     }
     if (!/^\s*(?:\/\/ai|\?\?)\s+\S/.test(anchor)) return [];
     return [
-      Decoration.widget({ widget: new RewriteWidget(item, zh, accept, dismiss), block: true, side: 1 }).range(to),
+      Decoration.widget({ widget: new RewriteBarWidget(item, zh, accept, dismiss), block: true, side: 1 }).range(to),
     ];
   });
   view.dispatch({ effects: setRewrites.of(Decoration.set(ranges, true)) });

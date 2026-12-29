@@ -12,6 +12,7 @@ These docs describe the current source checkout. Use the [release history](relea
 | Edit Markdown and opt into AI writing help | [Notebook guide](../agents/notebook/README.md) |
 | Resolve a connection, model, permission, or task issue | [Troubleshooting](troubleshooting.md) |
 | Build an Agent or integrate a custom client | [Developer guide](developing.md) |
+| Check API stability tiers, protocol compatibility, or OS sandbox support | [Compatibility & support policy](compatibility.md) |
 | Choose an execution profile or review an isolated patch | [Execution security](execution-security.md) |
 | Connect or manage a local inference service | [Local model services](local-model-services.md) |
 | Bind a worker or reviewer from another Harness | [Harness contracts](harness-contracts.md) |

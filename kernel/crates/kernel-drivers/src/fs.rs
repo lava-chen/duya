@@ -55,9 +55,11 @@ struct EtagCacheKey {
     mtime_ns: u128,
 }
 
+type EtagCache = Arc<StdMutex<HashMap<EtagCacheKey, String>>>;
+
 pub struct LocalFsDriver {
     stripes: Vec<Arc<AsyncMutex<()>>>,
-    etag_cache: StdMutex<HashMap<EtagCacheKey, String>>,
+    etag_cache: EtagCache,
 }
 
 impl Default for LocalFsDriver {
@@ -73,7 +75,7 @@ impl LocalFsDriver {
             .collect();
         Self {
             stripes,
-            etag_cache: StdMutex::new(HashMap::new()),
+            etag_cache: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
@@ -130,7 +132,8 @@ impl LocalFsDriver {
         })
     }
 
-    fn resolve_for_ctx(
+    /// Pure in-memory mount lookup without filesystem syscalls.
+    fn resolve_mount_only(
         ctx: &DispatchContext,
         path: &str,
         require_write: bool,
@@ -138,44 +141,67 @@ impl LocalFsDriver {
         if let Some(policy) = &ctx.effective_policy {
             let compiled = compile_fs_mounts(policy);
             let (mount, rel) = resolve_mount(&compiled, path, require_write)?;
-            let mount = mount.clone();
-            let host_full = if rel.is_empty() {
-                mount.host_path.clone()
-            } else if mount.host_path == "/" {
-                format!("/{rel}")
-            } else {
-                format!("{}/{rel}", mount.host_path.trim_end_matches('/'))
-            };
-            let deny = policy.policy.read.deny();
-            if is_path_denied(&host_full, deny) {
-                return Err(KernelError::new(
-                    KernelErrorCode::CapabilityDenied,
-                    format!("path is denied by security policy: {path}"),
-                ));
-            }
-            if let Some(canon) = Self::canonicalize_with_existing_ancestor(std::path::Path::new(&host_full))
-                && let Some(canon_str) = canon.to_str()
-                && is_path_denied(canon_str, deny)
-            {
-                return Err(KernelError::new(
-                    KernelErrorCode::CapabilityDenied,
-                    format!("path target is denied by security policy: {path}"),
-                ));
-            }
-            if require_write
-                && policy.profile == duya_protocol::SecurityProfile::Workspace
-                && policy.policy.sandbox == duya_protocol::SandboxRequirement::Required
-                && Self::is_git_hooks_path(std::path::Path::new(&host_full), &policy.workspace_roots)
-            {
-                return Err(KernelError::new(
-                    KernelErrorCode::CapabilityDenied,
-                    format!("writing inside .git/hooks is denied in workspace profile: {path}"),
-                ));
-            }
-            return Ok((mount, rel));
+            return Ok((mount.clone(), rel));
         }
         let (mount, rel) = resolve_mount(&ctx.mounts, path, require_write)?;
         Ok((mount.clone(), rel))
+    }
+
+    /// Blocking policy validation (deny rules, symlink canonicalization, `.git/hooks` guard).
+    fn validate_policy_for_mount(
+        ctx: &DispatchContext,
+        mount: &MountSpec,
+        rel: &str,
+        path: &str,
+        require_write: bool,
+    ) -> Result<(), KernelError> {
+        let Some(policy) = &ctx.effective_policy else {
+            return Ok(());
+        };
+        let host_full = if rel.is_empty() {
+            mount.host_path.clone()
+        } else if mount.host_path == "/" {
+            format!("/{rel}")
+        } else {
+            format!("{}/{rel}", mount.host_path.trim_end_matches('/'))
+        };
+        let deny = policy.policy.read.deny();
+        if is_path_denied(&host_full, deny) {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                format!("path is denied by security policy: {path}"),
+            ));
+        }
+        if let Some(canon) = Self::canonicalize_with_existing_ancestor(std::path::Path::new(&host_full))
+            && let Some(canon_str) = canon.to_str()
+            && is_path_denied(canon_str, deny)
+        {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                format!("path target is denied by security policy: {path}"),
+            ));
+        }
+        if require_write
+            && policy.profile == duya_protocol::SecurityProfile::Workspace
+            && policy.policy.sandbox == duya_protocol::SandboxRequirement::Required
+            && Self::is_git_hooks_path(std::path::Path::new(&host_full), &policy.workspace_roots)
+        {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                format!("writing inside .git/hooks is denied in workspace profile: {path}"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve_for_ctx(
+        ctx: &DispatchContext,
+        path: &str,
+        require_write: bool,
+    ) -> Result<(MountSpec, String), KernelError> {
+        let (mount, rel) = Self::resolve_mount_only(ctx, path, require_write)?;
+        Self::validate_policy_for_mount(ctx, &mount, &rel, path, require_write)?;
+        Ok((mount, rel))
     }
 
     pub async fn invoke(
@@ -187,8 +213,14 @@ impl LocalFsDriver {
         match action {
             "stat" => {
                 let req: FsStatArgs = parse_args(args)?;
-                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
-                let res = self.do_stat(&mount, &rel, req.compute_etag)?;
+                let ctx = ctx.clone();
+                let etag_cache = Arc::clone(&self.etag_cache);
+                let res = tokio::task::spawn_blocking(move || {
+                    let (mount, rel) = Self::resolve_for_ctx(&ctx, &req.path, false)?;
+                    Self::do_stat(&etag_cache, &mount, &rel, req.compute_etag)
+                })
+                .await
+                .map_err(|e| join_err("stat", e))??;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals::default(),
@@ -236,8 +268,14 @@ impl LocalFsDriver {
                         )
                     })?;
                 }
-                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
-                let res = self.do_read(&mount, &rel, &req)?;
+                let ctx = ctx.clone();
+                let etag_cache = Arc::clone(&self.etag_cache);
+                let res = tokio::task::spawn_blocking(move || {
+                    let (mount, rel) = Self::resolve_for_ctx(&ctx, &req.path, false)?;
+                    Self::do_read(&etag_cache, &mount, &rel, &req)
+                })
+                .await
+                .map_err(|e| join_err("read", e))??;
                 let read_bytes = res.bytes_read;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
@@ -266,8 +304,13 @@ impl LocalFsDriver {
                     .await
                     .map_err(|e| KernelError::new(KernelErrorCode::InternalError, format!("directory scan worker failed: {e}")))?;
                 }
-                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
-                let res = self.do_readdir(&mount, &rel, &req)?;
+                let ctx = ctx.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let (mount, rel) = Self::resolve_for_ctx(&ctx, &req.path, false)?;
+                    Self::do_readdir(&mount, &rel, &req)
+                })
+                .await
+                .map_err(|e| join_err("readdir", e))??;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals::default(),
@@ -277,10 +320,19 @@ impl LocalFsDriver {
             "write" => {
                 let edit_version = args.get("edit_version").cloned().map(parse_args::<String>).transpose()?;
                 let req: FsWriteArgs = parse_args(args)?;
-                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, true)?;
+                let (mount, rel) = Self::resolve_mount_only(ctx, &req.path, true)?;
                 let stripe = self.stripe_for(&format!("{}:{}", mount.host_path, rel));
-                let _guard = stripe.lock().await;
-                let res = self.do_write(&mount, &rel, &req, edit_version.as_deref(), &ctx.cancel)?;
+                // Move the owned guard into spawn_blocking so cancellation cannot unlock mid-write.
+                let guard = stripe.lock_owned().await;
+                let ctx = ctx.clone();
+                let etag_cache = Arc::clone(&self.etag_cache);
+                let res = tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    Self::validate_policy_for_mount(&ctx, &mount, &rel, &req.path, true)?;
+                    Self::do_write(&etag_cache, &mount, &rel, &req, edit_version.as_deref(), &ctx.cancel)
+                })
+                .await
+                .map_err(|e| join_err("write", e))??;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -292,8 +344,13 @@ impl LocalFsDriver {
             }
             "mkdir" => {
                 let req: FsMkdirArgs = parse_args(args)?;
-                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, true)?;
-                let res = self.do_mkdir(&mount, &rel, req.recursive)?;
+                let ctx = ctx.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let (mount, rel) = Self::resolve_for_ctx(&ctx, &req.path, true)?;
+                    Self::do_mkdir(&mount, &rel, req.recursive)
+                })
+                .await
+                .map_err(|e| join_err("mkdir", e))??;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -305,10 +362,19 @@ impl LocalFsDriver {
             }
             "remove" => {
                 let req: FsRemoveArgs = parse_args(args)?;
-                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, true)?;
+                let (mount, rel) = Self::resolve_mount_only(ctx, &req.path, true)?;
                 let stripe = self.stripe_for(&format!("{}:{}", mount.host_path, rel));
-                let _guard = stripe.lock().await;
-                let res = self.do_remove(&mount, &rel, &req)?;
+                // Move the owned guard into spawn_blocking so cancellation cannot unlock mid-remove.
+                let guard = stripe.lock_owned().await;
+                let ctx = ctx.clone();
+                let etag_cache = Arc::clone(&self.etag_cache);
+                let res = tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    Self::validate_policy_for_mount(&ctx, &mount, &rel, &req.path, true)?;
+                    Self::do_remove(&etag_cache, &mount, &rel, &req)
+                })
+                .await
+                .map_err(|e| join_err("remove", e))??;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -320,8 +386,8 @@ impl LocalFsDriver {
             }
             "rename" => {
                 let req: FsRenameArgs = parse_args(args)?;
-                let (from_m, from_rel) = Self::resolve_for_ctx(ctx, &req.from, true)?;
-                let (to_m, to_rel) = Self::resolve_for_ctx(ctx, &req.to, true)?;
+                let (from_m, from_rel) = Self::resolve_mount_only(ctx, &req.from, true)?;
+                let (to_m, to_rel) = Self::resolve_mount_only(ctx, &req.to, true)?;
                 if from_m.virtual_path != to_m.virtual_path || from_m.host_path != to_m.host_path {
                     return Err(KernelError::new(
                         KernelErrorCode::CrossMountRename,
@@ -336,13 +402,22 @@ impl LocalFsDriver {
                 } else {
                     (self.stripe_for(&k2), self.stripe_for(&k1))
                 };
-                let _g1 = s1.lock().await;
-                let _g2 = if Arc::ptr_eq(&s1, &s2) {
+                let same_stripe = Arc::ptr_eq(&s1, &s2);
+                let g1 = s1.lock_owned().await;
+                let g2 = if same_stripe {
                     None
                 } else {
-                    Some(s2.lock().await)
+                    Some(s2.lock_owned().await)
                 };
-                let res = self.do_rename(&from_m, &from_rel, &to_rel, req.overwrite)?;
+                let ctx = ctx.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let (_g1, _g2) = (g1, g2);
+                    Self::validate_policy_for_mount(&ctx, &from_m, &from_rel, &req.from, true)?;
+                    Self::validate_policy_for_mount(&ctx, &to_m, &to_rel, &req.to, true)?;
+                    Self::do_rename(&from_m, &from_rel, &to_rel, req.overwrite)
+                })
+                .await
+                .map_err(|e| join_err("rename", e))??;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -364,14 +439,14 @@ impl LocalFsDriver {
             .map_err(|e| map_io_err("open mount root", e))
     }
 
-    fn invalidate_etag_cache(&self, host_root: &str, rel: &str) {
-        if let Ok(mut cache) = self.etag_cache.lock() {
+    fn invalidate_etag_cache(etag_cache: &EtagCache, host_root: &str, rel: &str) {
+        if let Ok(mut cache) = etag_cache.lock() {
             cache.retain(|k, _| !(k.host_root == host_root && k.rel_path == rel));
         }
     }
 
     fn compute_file_etag(
-        &self,
+        etag_cache: &EtagCache,
         dir: &Dir,
         mount: &MountSpec,
         rel: &str,
@@ -386,7 +461,7 @@ impl LocalFsDriver {
             mtime_ns,
         };
         if !bypass_cache
-            && let Ok(cache) = self.etag_cache.lock()
+            && let Ok(cache) = etag_cache.lock()
             && let Some(hit) = cache.get(&key)
         {
             return Ok(hit.clone());
@@ -396,7 +471,7 @@ impl LocalFsDriver {
         f.read_to_end(&mut buf)
             .map_err(|e| map_io_err("read for etag", e))?;
         let etag = format!("sha256:{}", sha256_hex(&buf));
-        if let Ok(mut cache) = self.etag_cache.lock() {
+        if let Ok(mut cache) = etag_cache.lock() {
             if cache.len() > 4096 {
                 cache.clear();
             }
@@ -406,16 +481,16 @@ impl LocalFsDriver {
     }
 
     fn do_stat(
-        &self,
+        etag_cache: &EtagCache,
         mount: &MountSpec,
         rel: &str,
         force_etag: bool,
     ) -> Result<FsStatResult, KernelError> {
-        self.do_stat_inner(mount, rel, force_etag, false)
+        Self::do_stat_inner(etag_cache, mount, rel, force_etag, false)
     }
 
     fn do_stat_inner(
-        &self,
+        etag_cache: &EtagCache,
         mount: &MountSpec,
         rel: &str,
         force_etag: bool,
@@ -453,7 +528,7 @@ impl LocalFsDriver {
         let mtime_ns = mtime_dur.map(|d| d.as_nanos()).unwrap_or(0);
 
         let etag = if kind == FsEntryKind::File && (force_etag || size <= AUTO_ETAG_MAX_BYTES) {
-            Some(self.compute_file_etag(&dir, mount, target, size, mtime_ns, bypass_cache)?)
+            Some(Self::compute_file_etag(etag_cache, &dir, mount, target, size, mtime_ns, bypass_cache)?)
         } else {
             None
         };
@@ -468,7 +543,7 @@ impl LocalFsDriver {
     }
 
     fn do_read(
-        &self,
+        etag_cache: &EtagCache,
         mount: &MountSpec,
         rel: &str,
         req: &FsReadArgs,
@@ -515,7 +590,7 @@ impl LocalFsDriver {
                 .and_then(|t| t.into_std().duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            Some(self.compute_file_etag(&dir, mount, rel, total_size, mtime_ns, false)?)
+            Some(Self::compute_file_etag(etag_cache, &dir, mount, rel, total_size, mtime_ns, false)?)
         } else {
             None
         };
@@ -539,7 +614,6 @@ impl LocalFsDriver {
     }
 
     fn do_readdir(
-        &self,
         mount: &MountSpec,
         rel: &str,
         req: &FsReaddirArgs,
@@ -593,7 +667,7 @@ impl LocalFsDriver {
     }
 
     fn do_write(
-        &self,
+        etag_cache: &EtagCache,
         mount: &MountSpec,
         rel: &str,
         req: &FsWriteArgs,
@@ -651,8 +725,7 @@ impl LocalFsDriver {
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let actual = self
-                            .do_stat_inner(mount, rel, true, true)
+                        let actual = Self::do_stat_inner(etag_cache, mount, rel, true, true)
                             .ok()
                             .and_then(|s| s.etag);
                         return Err(KernelError::new(
@@ -666,7 +739,7 @@ impl LocalFsDriver {
             }
             WritePrecondition::IfMatch { etag } => {
                 // Always verify live disk bytes on mutating CAS (never trust stat cache).
-                let stat = self.do_stat_inner(mount, rel, true, true)?;
+                let stat = Self::do_stat_inner(etag_cache, mount, rel, true, true)?;
                 if !stat.exists || stat.etag.as_deref() != Some(etag.as_str()) {
                     return Err(KernelError::new(
                         KernelErrorCode::VersionConflict,
@@ -724,7 +797,7 @@ impl LocalFsDriver {
             let _ = dir.remove_file(&tmp_rel);
             return Err(map_io_err("fs.write rename", e));
         }
-        self.invalidate_etag_cache(&mount.host_path, rel);
+        Self::invalidate_etag_cache(etag_cache, &mount.host_path, rel);
 
         Ok(FsWriteResult {
             etag: new_etag,
@@ -733,7 +806,6 @@ impl LocalFsDriver {
     }
 
     fn do_mkdir(
-        &self,
         mount: &MountSpec,
         rel: &str,
         recursive: bool,
@@ -759,7 +831,7 @@ impl LocalFsDriver {
     }
 
     fn do_remove(
-        &self,
+        etag_cache: &EtagCache,
         mount: &MountSpec,
         rel: &str,
         req: &FsRemoveArgs,
@@ -771,7 +843,12 @@ impl LocalFsDriver {
             ));
         }
         let dir = Self::open_root(mount)?;
-        let stat = self.do_stat(mount, rel, matches!(req.precondition, WritePrecondition::IfMatch { .. }))?;
+        let stat = Self::do_stat(
+            etag_cache,
+            mount,
+            rel,
+            matches!(req.precondition, WritePrecondition::IfMatch { .. }),
+        )?;
         if !stat.exists {
             if matches!(req.precondition, WritePrecondition::IfMatch { .. }) {
                 return Err(KernelError::new(
@@ -809,7 +886,6 @@ impl LocalFsDriver {
     }
 
     fn do_rename(
-        &self,
         mount: &MountSpec,
         from_rel: &str,
         to_rel: &str,
@@ -853,6 +929,13 @@ fn parse_args<T: serde::de::DeserializeOwned>(v: JsonValue) -> Result<T, KernelE
             format!("invalid /fs arguments: {e}"),
         )
     })
+}
+
+fn join_err(action: &str, e: tokio::task::JoinError) -> KernelError {
+    KernelError::new(
+        KernelErrorCode::InternalError,
+        format!("fs {action} worker failed: {e}"),
+    )
 }
 
 fn ser_err(e: serde_json::Error) -> KernelError {
@@ -1424,7 +1507,7 @@ mod tests {
         let policy = compile_effective_policy(&binding, None, &opts).unwrap();
 
         let mut ctx = test_ctx(vec![]);
-        ctx.effective_policy = Some(policy);
+        ctx.effective_policy = Some(Arc::new(policy));
         let driver = LocalFsDriver::new();
 
         // 1. Broad read outside workspace succeeds.

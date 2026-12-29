@@ -17,11 +17,14 @@ import { appendStreamingTools, applyMcpEffectTargets, CodingToolGroup, groupCodi
 import React, {
   createContext,
   Fragment,
+  memo,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import type { CreateSessionInput, ReadMcpCallTargets, SessionMcpTarget, SessionSummary } from "@duya/plugin/session";
@@ -125,6 +128,48 @@ export interface UiSessionTimelineProps {
   ) => Promise<void> | void;
 }
 
+type DurableTimelineSegment =
+  | { kind: "entry"; entry: StateEntryRecord; key: string; reasoning?: boolean }
+  | { kind: "tools"; key: string; rows: ComponentProps<typeof CodingToolGroup>["rows"] };
+
+interface MemoTimelineSegmentProps {
+  readonly segment: DurableTimelineSegment;
+  readonly renderEntry: (entry: StateEntryRecord) => ReactNode;
+  readonly renderCtx: ReturnType<ActivatedUi["registry"]["createContext"]>;
+  readonly zh: boolean;
+  readonly workspace?: string | null;
+  readonly openFile?: (path: string, line?: number) => void;
+  readonly openSubagent?: (actorId: string) => void;
+  readonly inlineTodo?: ReactNode;
+}
+
+// Keep historical messages and tool groups from re-rendering while only the active streaming tail updates.
+const MemoTimelineSegment = memo(function TimelineSegmentView({
+  segment,
+  renderEntry,
+  renderCtx,
+  zh,
+  workspace,
+  openFile,
+  openSubagent,
+  inlineTodo,
+}: MemoTimelineSegmentProps) {
+  if (segment.kind === "entry") return <>{renderEntry(segment.entry)}</>;
+  return (
+    <>
+      {inlineTodo}
+      <CodingToolGroup
+        rows={segment.rows}
+        zh={zh}
+        ctx={renderCtx}
+        workspace={workspace}
+        openFile={openFile}
+        openSubagent={openSubagent}
+      />
+    </>
+  );
+});
+
 /**
  * Protocol-agnostic session timeline + widget + interaction renderer powered by
  * `UiExtensionRegistry` (Trait-First matching across `duya.conversation/v1`,
@@ -197,7 +242,10 @@ export function UiSessionTimeline({
     [projection.entries, groupedCoding],
   );
 
-  const missingMcpKey = durable && readMcpCallTargets ? JSON.stringify(unresolvedMcpEffects(durable)) : "[]";
+  const missingMcpKey = useMemo(
+    () => durable && readMcpCallTargets ? JSON.stringify(unresolvedMcpEffects(durable)) : "[]",
+    [durable, readMcpCallTargets],
+  );
   const [resolvedMcp, setResolvedMcp] = useState<{ actorId: string; targets: Readonly<Record<string, SessionMcpTarget>> }>();
   useEffect(() => {
     if (!readMcpCallTargets || missingMcpKey === "[]") return;
@@ -207,36 +255,53 @@ export function UiSessionTimeline({
     }).catch(() => { /* Legacy rows remain unnamed when their effect metadata is unavailable. */ });
     return () => { stale = true; };
   }, [projection.actorId, missingMcpKey, readMcpCallTargets]);
-  const displayed = durable && resolvedMcp?.actorId === projection.actorId
-    ? applyMcpEffectTargets(durable, resolvedMcp.targets) : durable;
-  const ephemeral = Object.values(projection.ephemeralByCallId);
-  const segments = displayed ? appendStreamingTools(displayed, ephemeral.filter(call => call.kind === "model"))
-    : projection.entries.filter(entry => !isCodingModelContextEntryKind(entry.kind))
+  const displayed = useMemo(
+    () => durable && resolvedMcp?.actorId === projection.actorId
+      ? applyMcpEffectTargets(durable, resolvedMcp.targets) : durable,
+    [durable, resolvedMcp, projection.actorId],
+  );
+  const ephemeral = useMemo(
+    () => Object.values(projection.ephemeralByCallId),
+    [projection.ephemeralByCallId],
+  );
+  const segments = useMemo(() => {
+    if (displayed) {
+      const modelStreams = ephemeral.filter(call => call.kind === "model");
+      return modelStreams.length ? appendStreamingTools(displayed, modelStreams) : displayed;
+    }
+    return projection.entries
+      .filter(entry => !isCodingModelContextEntryKind(entry.kind))
       .map(entry => ({ kind: "entry" as const, entry, key: entry.entry_id }));
+  }, [displayed, ephemeral, projection.entries]);
 
   // Place the current checklist before the operation group that produced it.
   // Old snapshots without a matching write retain their normal widget placement.
-  let todoGroup: string | undefined;
-  if (groupedCoding) {
+  const todoGroup = useMemo(() => {
+    if (!groupedCoding) return undefined;
+    let current: string | undefined;
     for (const segment of segments) {
-      if (segment.kind === "entry" && segment.entry.kind === "conversation.user_msg") todoGroup = undefined;
+      if (segment.kind === "entry" && segment.entry.kind === "conversation.user_msg") current = undefined;
       if (segment.kind === "tools" && segment.rows.some(row => row.name === "todo_write" && row.result?.ok)) {
-        todoGroup = segment.key;
+        current = segment.key;
       }
     }
-  }
-  let inlineTodo: ReactNode = null;
-  const aboveWidgets: ReactNode[] = [];
-  const belowWidgets: ReactNode[] = [];
-  for (const [key, payload] of Object.entries(projection.widgetsByKey ?? {})) {
-    const node = active.registry.resolveWidgetNode(key, payload, renderCtx);
-    if (node === null || node === undefined) continue;
-    if (key === "todo" && todoGroup) inlineTodo = node;
-    else if (payload.placement === "belowEditor") belowWidgets.push(node);
-    else aboveWidgets.push(node);
-  }
+    return current;
+  }, [groupedCoding, segments]);
+  const { inlineTodo, aboveWidgets, belowWidgets } = useMemo(() => {
+    let todo: ReactNode = null;
+    const above: ReactNode[] = [];
+    const below: ReactNode[] = [];
+    for (const [key, payload] of Object.entries(projection.widgetsByKey ?? {})) {
+      const node = active.registry.resolveWidgetNode(key, payload, renderCtx);
+      if (node === null || node === undefined) continue;
+      if (key === "todo" && todoGroup) todo = node;
+      else if (payload.placement === "belowEditor") below.push(node);
+      else above.push(node);
+    }
+    return { inlineTodo: todo, aboveWidgets: above, belowWidgets: below };
+  }, [projection.widgetsByKey, active.registry, renderCtx, todoGroup]);
 
-  const renderEntry = (entry: (typeof projection.entries)[number]) => {
+  const renderEntry = useCallback((entry: StateEntryRecord) => {
     if (groupedCoding && (entry.kind === "coding.subagent_report" || entry.kind === "coding.subagent_result")) {
       const task = readSubagentReportView(entry);
       if (task) return <SubagentTaskCard task={task} chinese={zh} inConversation
@@ -244,17 +309,23 @@ export function UiSessionTimeline({
         openSession={entry.kind === "coding.subagent_report" ? openSubagent : undefined} />;
     }
     return active.registry.resolveEntryNode(entry, renderCtx);
-  };
+  }, [groupedCoding, zh, openSubagent, active.registry, renderCtx]);
 
   return (
     <MessageList data-duya-timeline={projection.actorId}>
-      {segments.map(segment => segment.kind === "entry"
-        ? <Fragment key={segment.key}>{renderEntry(segment.entry)}</Fragment>
-        : segment.kind === "model" ? <Fragment key={segment.key}>{active.registry.resolveEphemeralNode(segment.stream, renderCtx)}</Fragment>
-        : <Fragment key={segment.key}>
-          {segment.key === todoGroup && inlineTodo}
-          <CodingToolGroup rows={segment.rows} zh={zh} ctx={renderCtx} workspace={workspace} openFile={openFile} openSubagent={openSubagent} />
-        </Fragment>)}
+      {segments.map(segment => segment.kind === "model"
+        ? <Fragment key={segment.key}>{active.registry.resolveEphemeralNode(segment.stream, renderCtx)}</Fragment>
+        : <MemoTimelineSegment
+            key={segment.key}
+            segment={segment}
+            renderEntry={renderEntry}
+            renderCtx={renderCtx}
+            zh={zh}
+            workspace={workspace}
+            openFile={openFile}
+            openSubagent={openSubagent}
+            inlineTodo={segment.key === todoGroup ? inlineTodo : null}
+          />)}
       {ephemeral.filter(eph => !groupedCoding || eph.kind !== "model").map((eph) =>
         active.registry.resolveEphemeralNode(eph, renderCtx),
       )}

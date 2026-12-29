@@ -1,6 +1,7 @@
+import { blockedMcpServers, CODING_SET_MCP_ACCESS } from "../../../protocol.js";
 import { ComposerCard, ComposerCardStack } from "@duya/ui";
 import { MarkdownView } from "@duya/ui/agent";
-import {EMPTY_MENTION_DRAFT, parseComposerCommand, type MentionDraft, type MentionSource} from "@duya/plugin/session";
+import {hasSessionCallGrant, EMPTY_MENTION_DRAFT, parseComposerCommand, type MentionDraft, type MentionSource} from "@duya/plugin/session";
 import {CodingMcpServices,CodingMentionSources} from "../../workbench/mention-sources";
 import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, ConversationQuoteTarget, DraftAttachments } from "../../coding-attachments";
 import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -38,23 +39,44 @@ export function SessionStage({
   const mcpServices=useContext(CodingMcpServices);
   const loadMcpInventory=useMemo(()=>mcpServices?.list??(oldMcpInventory?async()=>
     (await oldMcpInventory()).map(row=>({...row,mounted:true})):undefined),[mcpServices?.list,oldMcpInventory]);
-  const [mcpInventory, setMcpInventory] = useState<readonly import("@duya/ui").HostMcpService[]>([]);
+  const [loadedMcp, setMcpInventory] = useState<readonly import("@duya/ui").HostMcpService[]>([]);
+  const [revision, refreshApps] = React.useReducer((value: number) => value + 1, 0);
+  const mcpInventory = useMemo(() => {
+    const blocked = blockedMcpServers(drafting ? undefined : projection?.permissionState);
+    return loadedMcp.map(item => ({ ...item, sessionDisabled: blocked.includes(item.id) }));
+  }, [loadedMcp, drafting, projection?.permissionState]);
+  const activeWorkspace = sessions?.find(session => session.actorId === projection?.actorId)?.workspace ?? null;
+  useEffect(() => {
+    if (drafting || !activeWorkspace || !mcpServices?.prepare) return;
+    let active = true;
+    void mcpServices.prepare(activeWorkspace).then(id => {
+      if (active && id) refreshApps();
+    }, () => { if (active) setMcpError(true); });
+    return () => { active = false; };
+  }, [drafting, activeWorkspace, mcpServices?.prepare]);
   const [mcpLoading, setMcpLoading] = useState(false);
   const [mcpError, setMcpError] = useState(false);
   useEffect(() => {
     if (!loadMcpInventory) return;
     let active = true;
+    setMcpInventory([]);
     setMcpLoading(true);
     setMcpError(false);
-    void loadMcpInventory().then(servers => {
-      if (active) setMcpInventory(servers);
+    const read = drafting ? undefined : permissionSession?.readGrantPolicies;
+    void Promise.all([loadMcpInventory(), read?.()]).then(([servers, snapshot]) => {
+      if (!active) return;
+      setMcpInventory(servers.map((server: import("@duya/ui").HostMcpService) => {
+        if (!snapshot || !server.mounted || !server.resources?.length) return server;
+        const allowed = server.resources.some(path => hasSessionCallGrant(snapshot.grants, path));
+        return { ...server, unavailable: !allowed };
+      }));
     }).catch(() => {
       if (active) setMcpError(true);
     }).finally(() => {
       if (active) setMcpLoading(false);
     });
     return () => { active = false; };
-  }, [loadMcpInventory]);
+  }, [loadMcpInventory, revision, drafting, permissionSession?.actorId, permissionSession?.readGrantPolicies]);
   const [modelQuery, setModelQuery] = useState("");
   const [modelError, setModelError] = useState<{ scope: string; message: string }>();
   const modelOperation = useRef(false);
@@ -86,8 +108,8 @@ export function SessionStage({
   const sources=useMemo<readonly MentionSource[]>(()=>[
     ...getSources(projectActorId),...(registry.getMentionSources?.(projectActorId)??[]),
     ...(mcpInventory.length?[{id:"coding.mcp",async search(query:string){
-      return mcpInventory.filter(item=>item.mounted&&item.enabled!==false&&item.id.toLowerCase().includes(query.toLowerCase()))
-        .map(item=>({label:item.id,target:{kind:"mcp_server",id:item.id},source:"MCP",
+      return mcpInventory.filter(item=>item.mounted&&!item.unavailable&&!item.sessionDisabled&&item.enabled!==false&&((item.displayName??"")+" "+item.id).toLowerCase().includes(query.toLowerCase()))
+        .map(item=>({label:item.displayName??item.id,target:{kind:"mcp_server",id:item.id},source:"MCP",
           detail:zh?`${item.toolNames.length} 个已注册工具`:`${item.toolNames.length} registered tools`}));
     }}]:[]),
   ],[getSources,projectActorId,registry,mcpInventory,zh]);
@@ -145,7 +167,6 @@ export function SessionStage({
         onClick={() => void editModel(() => onRunAgentCommand("effort", level))}>{effortLabels[level]}</MenuItem>)}
     </MenuSubmenu>
   ) : null;
-  const activeWorkspace = sessions?.find(session => session.actorId === projection?.actorId)?.workspace ?? null;
   const activated = useMemo(() => ({
     registry, shell: null, markdown,
   }), [registry, markdown]);
@@ -515,7 +536,13 @@ export function SessionStage({
               stopLabel={zh ? "停止" : "Stop"}
               onStop={running && onCancel ? () => void onCancel() : undefined}
               contextMenu={{theme,attach:attach?()=>picker.current?.click():undefined,
-                mcp:loadMcpInventory?{services:mcpInventory,loading:mcpLoading,failed:mcpError,manage:mcpServices?.manage}:undefined}}
+                mcp:loadMcpInventory?{services:mcpInventory,refresh:refreshApps,
+                  attach:!drafting && permissionSession && mcpServices?.attach ? server => {
+                    void mcpServices.attach!(permissionSession.actorId, server).then(refreshApps, () => setMcpError(true));
+                  } : undefined,
+                  toggle:!drafting && permissionSession?.send ? (server,enabled) => {
+                    void permissionSession.send({ kind: CODING_SET_MCP_ACCESS, server, enabled }).catch(() => setMcpError(true));
+                  } : undefined,loading:mcpLoading,failed:mcpError,manage:mcpServices?.manage}:undefined}}
               trailing={modelSelector}
               context={newChat ? undefined : context}
               footer={newChat ? newChat.selectors : meta}

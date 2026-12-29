@@ -26,7 +26,7 @@ use duya_protocol::{
     ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapRequest,
     ScheduleAlarmRequest, SetSecretRequest, SyscallCancelActorRequest, SyscallListActorsRequest,
     SyscallSendRequest, SyscallSpawnRequest, SyscallWaitActorsRequest, TrapStatus, UsageTotals,
-    WatchJournalReply, WatchJournalRequest, WireFrame,
+    WatchJournalReply, WatchJournalRequest, WireFrame, is_supported_protocol_version,
 };
 use kernel_core::{AutoWorkspaceApplyApproval, ReconcileEffectParams};
 
@@ -114,6 +114,7 @@ pub async fn run_uds_server_with_ready(
         }
     }
 
+    host.shutdown_warm_pool().await;
     host.stop_background_processes().await;
     let _ = std::fs::remove_file(&host.config.socket_path);
     let _ = std::fs::remove_file(&harness_path);
@@ -664,6 +665,80 @@ async fn handle_connection(
                     }
                 }
                 continue;
+            } else if op == "warm.ready" {
+                #[derive(serde::Deserialize)]
+                struct WarmReadyRequest {
+                    template: String,
+                    warm_token: String,
+                    protocol_version: String,
+                }
+                let req: WarmReadyRequest = match parse(payload) {
+                    Ok(req) => req,
+                    Err(err) => {
+                        send_err(&out_tx, id, err);
+                        break;
+                    }
+                };
+                if !is_supported_protocol_version(&req.protocol_version) {
+                    send_err(
+                        &out_tx,
+                        id,
+                        KernelError::new(
+                            KernelErrorCode::InvalidArgument,
+                            format!("unsupported protocol_version {}", req.protocol_version),
+                        ),
+                    );
+                    break;
+                }
+                let (assign_rx, stop_token) = match host
+                    .register_warm_ready(&req.template, &req.warm_token)
+                    .await
+                {
+                    Ok(reg) => reg,
+                    Err(err) => {
+                        send_err(&out_tx, id, err);
+                        break;
+                    }
+                };
+                struct WarmWaitGuard {
+                    stop_token: CancellationToken,
+                    armed: bool,
+                }
+                impl Drop for WarmWaitGuard {
+                    fn drop(&mut self) {
+                        if self.armed {
+                            self.stop_token.cancel();
+                        }
+                    }
+                }
+                let mut guard = WarmWaitGuard {
+                    stop_token,
+                    armed: true,
+                };
+                line_buf.clear();
+                let assigned = tokio::select! {
+                    res = assign_rx => res,
+                    _ = shutdown.cancelled() => break,
+                    read_res = reader.read_until(b'\n', &mut line_buf) => {
+                        debug!(%conn_id, template = %req.template, ?read_res, "warm standby connection closed while idle");
+                        break;
+                    }
+                };
+                match assigned {
+                    Ok((actor_id, lease_token)) => {
+                        guard.armed = false;
+                        send_ok(
+                            &out_tx,
+                            id,
+                            json!({
+                                "actor_id": actor_id,
+                                "lease_token": lease_token,
+                            }),
+                        );
+                        continue;
+                    }
+                    Err(_) => break,
+                }
             } else if !harness_only && is_client_op(&op) {
                 role = ConnRole::Client;
             } else {
@@ -1112,16 +1187,8 @@ async fn dispatch_client_op(
                 Some(value) if !value.is_null() => parse(value.clone())?,
                 _ => std::collections::BTreeMap::new(),
             };
-            if !host
-                .templates
-                .register_with_slots(name.clone(), spec, contract_slots)
-                .await
-            {
-                return Err(KernelError::new(
-                    KernelErrorCode::InvalidArgument,
-                    "reserved server-managed harness template name",
-                ));
-            }
+            host.handle_client_register_harness(name.clone(), spec, contract_slots)
+                .await;
             Ok(json!({ "registered": true, "name": name }))
         }
         "harnesses.unregister" => {
@@ -1131,7 +1198,7 @@ async fn dispatch_client_op(
                 .ok_or_else(|| {
                     KernelError::new(KernelErrorCode::InvalidArgument, "missing name")
                 })?;
-            let removed = host.templates.unregister(name).await;
+            let removed = host.handle_client_unregister_harness(name).await;
             Ok(json!({ "unregistered": removed }))
         }
         "actors.spawn" => {

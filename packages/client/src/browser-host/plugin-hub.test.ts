@@ -15,6 +15,14 @@ describe("Plugin Hub MCP inventory", () => {
   });
 });
 
+it("keeps distinct workspace bindings without a phantom unmounted config or binding suffixes", () => {
+  const ids = ["a", "b"].map(key => "codegraph-" + key.repeat(40));
+  const mounts = mountedMcp(ids.map(id => ({ resource: "/ext/mcp/" + id + "/tools/codegraph_explore/" + "a".repeat(64) })));
+  const rows = mergeMcp(mounts, [{ id: "codegraph", enabled: true }]);
+  expect(rows.map(row => row.id)).toEqual(ids);
+  expect(rows.every(row => row.mounted && row.toolNames.join() === "codegraph_explore")).toBe(true);
+});
+
 it("keeps configured servers distinct from mounted servers", () => {
   expect(mergeMcp([{ id: "on", tools: 1, toolNames: ["find"] }], [{ id: "off", enabled: false }, { id: "on", enabled: true }])).toEqual([
     { id: "off", enabled: false, mounted: false, toolNames: [] },

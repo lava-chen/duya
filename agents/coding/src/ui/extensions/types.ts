@@ -74,6 +74,7 @@ export interface UiWorkbenchContext {
   closePanel(tabId: string): void;
   selectSession?(actorId: string): Promise<void> | void;
   createSession?(prompt?: string, workspace?: string): Promise<void> | void;
+  readonly sendMessage?: (text: string) => Promise<void> | void;
   toggleRawMode?(): void;
   /** Opens the host workspace picker; absent when the host owns workspace selection. */
   chooseWorkspace?(): void;

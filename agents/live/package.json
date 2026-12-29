@@ -32,6 +32,10 @@
       "types": "./dist/protocol/index.d.ts",
       "import": "./dist/protocol/index.js"
     },
+    "./execution": {
+      "types": "./dist/execution/index.d.ts",
+      "import": "./dist/execution/index.js"
+    },
     "./guidance": {
       "types": "./dist/engine/guidance.d.ts",
       "import": "./dist/engine/guidance.js"

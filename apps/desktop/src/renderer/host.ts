@@ -32,7 +32,7 @@ export const connect: ConnectHost = async ({ restart, external }) => {
     const kernel = await connectWsClient(endpoint.wsUrl, { token: endpoint.token });
     try {
       const meta = await osHost().app.getMeta();
-      return { kernel, mode: endpoint.mode, address: endpoint.wsUrl, canCreateLocalSessions: canCreateDesktopLocalSessions(endpoint, meta, Boolean(external)), canManageLocalPlugins: meta.localMarketplace && !external,
+      return { kernel, mode: endpoint.mode, address: endpoint.wsUrl, canCreateLocalSessions: canCreateDesktopLocalSessions(endpoint, meta, Boolean(external)) && (meta.localHarnessSupport || meta.localHarnessDev), canManageLocalPlugins: meta.localMarketplace && !external,
         canManageLocalConnectors: meta.localMarketplace && !external && endpoint.localConnectorHost === true };
     } catch (error) {
       kernel.close();

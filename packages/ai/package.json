@@ -74,6 +74,10 @@
     "./model-call": {
       "types": "./dist/runtime/model-call.d.ts",
       "import": "./dist/runtime/model-call.js"
+    },
+    "./stream-timeout": {
+      "types": "./dist/runtime/stream-timeout.d.ts",
+      "import": "./dist/runtime/stream-timeout.js"
     }
   },
   "scripts": {

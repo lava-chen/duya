@@ -75,3 +75,68 @@ it("records only the bounded set of regular files and never reinterprets a clean
   await readWorkerEvidence(fixture(entries), agent, job, async () => ({ exists:false }));
   expect(agent.jobs![job]!.artifactEvidence).toBeUndefined();
 });
+
+it("attaches objective evidence_brief from already-fetched pages independently of self-reported claims", async () => {
+  const olderCall = {
+    entry_id: "old_call", entry_seq: 1, parent_id: null, kind: "conversation.assistant_turn",
+    data: { content: [{ type: "tool_use", id: "tc_old", name: "write", input: { path: "older-job.ts" } }] },
+  };
+  const olderResult = {
+    entry_id: "old_res", entry_seq: 2, parent_id: "old_call", kind: "conversation.tool_result",
+    data: { toolCallId: "tc_old", ok: true },
+  };
+  const jobStart = {
+    entry_id: "start", entry_seq: 3, parent_id: "old_res", kind: "conversation.user_msg",
+    data: { delegationTaskId: job, content: [{ type: "text", text: "Fix parser and verify" }] },
+  };
+  const assistantTools = {
+    entry_id: "a1", entry_seq: 4, parent_id: "start", kind: "conversation.assistant_turn",
+    data: {
+      content: [
+        { type: "text", text: "Claiming I touched src/fake.ts" },
+        { type: "tool_use", id: "tc_write", name: "write", input: { path: "src/parser.ts" } },
+        { type: "tool_use", id: "tc_fail_write", name: "edit", input: { path: "src/untouched.ts" } },
+        { type: "tool_use", id: "tc_test", name: "bash", input: { command: "npm test" } },
+      ],
+    },
+  };
+  const resWrite = {
+    entry_id: "r1", entry_seq: 5, parent_id: "a1", kind: "conversation.tool_result",
+    data: { toolCallId: "tc_write", ok: true },
+  };
+  const resFailWrite = {
+    entry_id: "r2", entry_seq: 6, parent_id: "r1", kind: "conversation.tool_result",
+    data: { toolCallId: "tc_fail_write", ok: false },
+  };
+  const resTest = {
+    entry_id: "r3", entry_seq: 7, parent_id: "r2", kind: "conversation.tool_result",
+    data: { toolCallId: "tc_test", ok: false },
+  };
+  const receiptEntry = {
+    entry_id: "result", entry_seq: 8, parent_id: "r3", kind: "coding.subagent_result",
+    data: {
+      task_id: job,
+      status: "completed",
+      summary: "All tests passed and src/fake.ts updated.",
+      changed_files: ["src/fake.ts"],
+      verification: ["npm test passed"],
+      artifacts: [],
+      open_questions: [],
+    },
+  };
+  const actors = fixture([assistantTools, resWrite, resFailWrite, resTest, receiptEntry], [olderCall, olderResult, jobStart]);
+  const evidence = await readWorkerEvidence(actors, worker, job, vi.fn());
+
+  expect(actors.entries).toHaveBeenCalledTimes(2);
+  expect(evidence).toMatchObject({
+    state: "committed_result",
+    reported_changed_files: ["src/fake.ts"],
+    claimed_verification: ["npm test passed"],
+    evidence_brief: {
+      version: 1,
+      actualTouchedPaths: ["src/parser.ts"],
+      commandSummary: { total: 1, succeeded: 0, failed: 1, failedSamples: ["npm test"] },
+      coverage: { scannedEntries: 6, totalToolEvents: 3, truncated: false },
+    },
+  });
+});

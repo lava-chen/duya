@@ -5,7 +5,7 @@ import type { LocalHostHandle } from "@duya/client/host";
 import { adaptSessionEvidence, readSessionEvidence, type EvidenceTurn } from "@duya/agent-dreaming/session-evidence";
 
 export type Admission = {
-  actor: string; template: string; workspace: string; profile: "workspace" | "read_only"; harness: string; revision: number;
+  actor: string; template: string; workspace: string; profile: "workspace" | "read_only"; harness: string; revision: number; projectGrant?: string;
 };
 type Projection = { push(entry: StateEntryRecord): void; complete(): EvidenceTurn[] };
 const actorId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -40,11 +40,16 @@ export function memoryEvidence(directory: string, authorized: (row: Admission) =
       return !!admitted && JSON.stringify(admitted) === JSON.stringify(row) && authorized(row);
     } catch { return false; }
   };
-  function candidates(workspace: string, after?: ReadonlyMap<string, number>) {
-    const result = [];
+  function* admissions() {
     for (const name of readdirSync(directory).filter(name => name.endsWith(".json")).slice(0, 10000)) {
       const row = read(name.slice(0, -5));
-      if (row?.workspace === workspace && authorized(row)) result.push(row);
+      if (row) yield row;
+    }
+  }
+  function candidates(workspace: string, after?: ReadonlyMap<string, number>) {
+    const result = [];
+    for (const row of admissions()) {
+      if (row.workspace === workspace && authorized(row)) result.push(row);
     }
     return result.sort((a, b) => Number(after?.has(a.actor)) - Number(after?.has(b.actor)) || a.actor.localeCompare(b.actor));
   }
@@ -76,6 +81,10 @@ export function memoryEvidence(directory: string, authorized: (row: Admission) =
       const row = read(actor);
       return row?.workspace === workspace && authorized(row);
     },
+    workspaces: () => new Set([...admissions()].filter(authorized).map(row => row.workspace)),
+    // Read access can outlive contribution. Never use these paths as evidence authorization.
+    knownProjects: (harness: string) => new Set([...admissions()]
+      .filter(row => row.harness === harness && typeof row.projectGrant === "string").map(row => row.workspace)),
     sources: (workspace: string) => candidates(workspace).map(({ actor, harness }) => ({ actor, harness })),
     async export(actors: LocalHostHandle["client"]["actors"], workspace: string, scope: string, after: ReadonlyMap<string, number>,
       idle: number, now: number, used: Set<Admission>, onlyActor?: string) {

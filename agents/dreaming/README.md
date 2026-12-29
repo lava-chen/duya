@@ -51,6 +51,30 @@ npm run -w @duya/cli build
 npm test -- agents/dreaming apps/cli/src/commands/memory
 ```
 
+## Automatic memory for Coding
+
+In Linux Desktop, open **Settings → Plug-ins → Coding → Memory**. Turn on
+**Use long-term memory** for personal and project reads. **Generate memories
+automatically** opts new isolated Coding sessions into reflection across
+projects. Check the model and endpoint beside the switch. Changing the
+destination requires a new opt-in. Previously granted personal reads never
+enable generation by themselves. Existing single-workspace grants retain
+their scoped controls.
+
+The Desktop Host records the canonical workspace of each admitted session
+and binds its project store independently. No folder picker or transcript
+backfill is needed. Contributing actors park after 15 seconds of inactivity.
+After another 45 quiet seconds the scheduler can export settled turns on
+its next scan. Local inference yields to foreground activity. Successful
+runs are spaced an hour apart per project unless an interval was configured.
+Only additions matching the technical convention allowlist publish
+automatically. Use **Manage** to review other candidates in Dreaming. New
+Coding sessions get a summary and can fetch details with memory tools.
+
+Run `node apps/desktop/scripts/smoke-coding-auto-memory.mjs` after building
+Desktop and the debug Kernel. It uses isolated test data and a deterministic
+loopback model for generation, publication, recall and project isolation.
+
 ## Published Markdown views
 
 On Desktop, configure the reflection model, schedule and review policy under

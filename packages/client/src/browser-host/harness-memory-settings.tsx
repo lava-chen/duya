@@ -7,26 +7,38 @@ import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
 const READ = "duya.memory.read/v1";
 const PROPOSE = "duya.memory.propose/v1";
 
+type Route = { profile: string; model: string; provider: string; endpoint: string; local: boolean; approval: string };
+function isRoute(value: unknown): value is Route {
+  const row = value as Partial<Route> | null;
+  return !!row && typeof row.local === "boolean" &&
+    [row.profile, row.model, row.provider, row.endpoint, row.approval].every(v => typeof v === "string" && !!v);
+}
+
 type Preference = { providerId: string; enabled: boolean; readPersonal: boolean; readWorkspace: boolean;
+  readProjects?: boolean; projectAutomation?: { id: string; profile: string; approval: string } | null;
   contribute: boolean; propose: boolean; workspace: string };
 const defaults: Preference = { providerId: "", enabled: false, readPersonal: false, readWorkspace: false,
   contribute: false, propose: false, workspace: "" };
 
 function parse(value: unknown): Preference {
   const v = value && typeof value === "object" ? value as Partial<Preference> : {};
-  return { providerId: typeof v.providerId === "string" ? v.providerId : "", enabled: v.enabled === true,
+  const grant = v.projectAutomation;
+  return { ...(v.readProjects === true && { readProjects: true }),
+    ...(grant && typeof grant.id === "string" && typeof grant.profile === "string" && typeof grant.approval === "string"
+      && { projectAutomation: grant }),
+    providerId: typeof v.providerId === "string" ? v.providerId : "", enabled: v.enabled === true,
     readPersonal: v.readPersonal === true, readWorkspace: v.readWorkspace === true, contribute: v.contribute === true,
     propose: v.propose === true, workspace: typeof v.workspace === "string" ? v.workspace : "" };
 }
 
 export function HarnessMemorySettings(props: { manifest: PluginManifest; providers: readonly PluginManifest[];
-  settings: HostPluginSettingsPort; locale: string; service?: (operation: string) => Promise<unknown>; chooseDirectory?: () => Promise<string | null> }) {
+  openProvider?: (id: string) => void; settings: HostPluginSettingsPort; locale: string; service?: (operation: string) => Promise<unknown>; chooseDirectory?: () => Promise<string | null> }) {
   const uses = props.manifest.contracts?.consumes?.map(slot => slot.capability) ?? [];
   if (!props.manifest.agent || !uses.some(id => id === READ || id === PROPOSE)) return null;
   return <MemorySettings {...props} supportsRead={uses.includes(READ)} supportsProposal={uses.includes(PROPOSE)} />;
 }
 
-function MemorySettings({ providers, settings, locale, service, chooseDirectory, supportsRead, supportsProposal }: Parameters<typeof HarnessMemorySettings>[0] &
+function MemorySettings({ providers, openProvider, settings, locale, service, chooseDirectory, supportsRead, supportsProposal }: Parameters<typeof HarnessMemorySettings>[0] &
   { supportsRead: boolean; supportsProposal: boolean }) {
   const t = (zh: string, en: string) => locale.toLowerCase().startsWith("zh") ? zh : en;
   const [snapshot, setSnapshot] = useState<HostPluginSettingsSnapshot>();
@@ -35,12 +47,19 @@ function MemorySettings({ providers, settings, locale, service, chooseDirectory,
   const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [projectProvider, setProjectProvider] = useState("");
+  const [routes, setRoutes] = useState<Route[]>();
+  const [choice, setChoice] = useState("");
   const [acceptsEvidence, setAcceptsEvidence] = useState(false);
   useEffect(() => {
     let live = true;
-    setAcceptsEvidence(false);
+    setAcceptsEvidence(false); setProjectProvider("");
     void service?.("status").then(status => {
-      if (live) setAcceptsEvidence((status as { sessionEvidence?: boolean })?.sessionEvidence === true);
+      const info = status as { sessionEvidence?: boolean; projectProvider?: string } | null;
+      if (live && info?.sessionEvidence === true) {
+        setAcceptsEvidence(true);
+        if (typeof info.projectProvider === "string") setProjectProvider(info.projectProvider);
+      }
     }, () => {});
     return () => { live = false; };
   }, [service]);
@@ -60,6 +79,28 @@ function MemorySettings({ providers, settings, locale, service, chooseDirectory,
   const canStartPersonal = !draft.providerId && !!single && supportsRead &&
     !!single.contracts?.provides?.some(offer => offer.id === READ);
   const hasWorkspaceAccess = draft.readWorkspace || draft.contribute || draft.propose;
+  const simple = !!projectProvider && single?.id === projectProvider && (!draft.providerId || !!selected) &&
+    !hasWorkspaceAccess && supportsRead;
+  useEffect(() => {
+    if (!simple || !service || !draft.enabled) return;
+    let live = true;
+    setRoutes(undefined);
+    void service("memory-options").then(value => {
+      if (live) setRoutes(Array.isArray(value) ? value.filter(isRoute) : []);
+    }, () => { if (live) setRoutes([]); });
+    return () => { live = false; };
+  }, [simple, service, draft.enabled, reload]);
+  const [progress, setProgress] = useState("");
+  useEffect(() => {
+    if (!simple || !service || !draft.enabled || !draft.projectAutomation) return;
+    let live = true;
+    const refresh = () => void service("memory-progress").then(value => {
+      if (live && typeof value === "string") setProgress(value);
+    }, () => { if (live) setProgress("error"); });
+    refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => { live = false; clearInterval(timer); };
+  }, [simple, service, draft.enabled, draft.projectAutomation]);
   const [expanded, setExpanded] = useState(false);
   const locked = busy || choosing;
   const canEnable = (!!selected || canStartPersonal || (!draft.providerId && !!single)) &&
@@ -94,6 +135,49 @@ function MemorySettings({ providers, settings, locale, service, chooseDirectory,
   const toggle = (key: "readPersonal" | "readWorkspace" | "contribute" | "propose", label: string, disabled = false, description?: string) =>
     <SettingsRow title={label} description={description} control={<Switch aria-label={label} checked={draft[key]} disabled={locked || disabled}
       onChange={event => { void edit({ [key]: event.currentTarget.checked }); }} />} />;
+  if (simple && snapshot) {
+    const grant = draft.projectAutomation;
+    const route = grant ? routes?.find(item => item.profile === grant.profile && item.approval === grant.approval)
+      : routes?.find(item => item.profile === choice) ?? routes?.[0];
+    const progressLabel = grant && route && ({
+      new: t("等待新会话", "Waiting for a new session"),
+      waiting: t("等待会话空闲或有新内容", "Waiting for idle time or new content"),
+      running: t("正在整理", "Reflecting"),
+      review: t("有记忆待审核", "Memories ready for review"),
+      completed: t("已完成整理", "Reflection completed"),
+      error: t("整理遇到问题，请在 Dreaming 查看", "Reflection needs attention in Dreaming"),
+    } as Record<string, string>)[progress];
+    const useLabel = t("使用长期记忆", "Use long-term memory");
+    const generateLabel = t("自动生成记忆", "Generate memories automatically");
+    return <SettingsSection title={t("长期记忆", "Memory")}>
+      <SettingsGroup>
+        <SettingsRow title={useLabel} description={t("新会话可使用个人记忆和当前项目已保存的记忆。", "New sessions can use personal memories and memories saved for this project.")}
+          control={<Switch aria-label={useLabel} checked={draft.enabled} disabled={locked}
+            onChange={event => void edit({ enabled: event.currentTarget.checked, providerId: projectProvider,
+              readPersonal: true, readProjects: true, projectAutomation: null })} />} />
+        <SettingsRow title={generateLabel} description={<>
+          {t("所有项目的新会话空闲约 1 分钟后分别整理。自动保存部分技术约定，其余在 Dreaming 审核。",
+            "Organize new sessions across all projects separately after about one idle minute. Save select conventions and review other changes in Dreaming.")}
+          {draft.enabled && <div>{route ? <>
+            {route.local ? t("本机处理", "Processed locally") : t("对话片段将发送到", "Conversation excerpts will be sent to")} {route.model} · {route.endpoint}
+          </> : !routes ? t("正在检查模型…", "Checking models…") : grant
+            ? t("模型已变更或不可用，已暂停。关闭后重新开启以确认模型。", "Paused. The model changed or is unavailable. Turn off and re-enable to confirm.")
+            : t("请先在模型设置中连接可用模型。", "Connect an available model in Settings first.")}</div>}
+        </>} control={<Switch aria-label={generateLabel} checked={draft.enabled && !!grant}
+          disabled={locked || !draft.enabled || (!grant && !route)}
+          onChange={event => void edit({ readProjects: true, projectAutomation: event.currentTarget.checked && route
+            ? { id: crypto.randomUUID(), profile: route.profile, approval: route.approval } : null })} />} />
+        {draft.enabled && routes && routes.length > 1 && !grant && <SettingsRow title={t("整理模型", "Reflection model")}
+          control={<Select aria-label={t("整理模型", "Reflection model")} value={route?.profile} disabled={locked}
+            onChange={event => setChoice(event.currentTarget.value)}>
+            {routes.map(item => <option key={item.profile} value={item.profile}>{item.model} · {item.provider} ({item.profile === "default" ? t("默认", "Default") : item.profile.startsWith("catalog-") ? item.profile.slice(-6) : item.profile})</option>)}
+          </Select>} />}
+        {openProvider && <SettingsRow description={progressLabel || undefined} title={t("已保存的记忆与待审核内容", "Saved memories and pending reviews")}
+          control={<Button disabled={locked} onClick={() => openProvider(projectProvider)}>{t("管理", "Manage")}</Button>} />}
+        {error && <SettingsRow title={<span role="alert">{error}</span>} control={<Button onClick={() => setReload(n => n + 1)}>{t("重新读取", "Reload")}</Button>} />}
+      </SettingsGroup>
+    </SettingsSection>;
+  }
   return <SettingsSection title={t("长期记忆", "Memory")}>
     <SettingsGroup>
       {!snapshot ? <SettingsRow title={error || t("正在读取授权…", "Loading permissions…")} control={error ?

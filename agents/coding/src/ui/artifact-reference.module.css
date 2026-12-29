@@ -11,6 +11,67 @@
   color: var(--duya-text-primary);
   font-size: 0.875rem;
 }
+.cardImage { display: block; max-inline-size: min(100%, 600px); max-block-size: 420px; object-fit: contain; }
+.inlineImage {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--duya-space-2);
+  max-inline-size: 100%;
+  vertical-align: top;
+}
+.inlineImageCaption {
+  color: var(--duya-text-primary);
+  font-size: var(--duya-type-body-size);
+  line-height: var(--duya-type-body-leading);
+}
+.inlineImageFrame {
+  position: relative;
+  display: inline-flex;
+  max-inline-size: 100%;
+  overflow: hidden;
+  border: 1px solid var(--duya-border-subtle, var(--border));
+  border-radius: var(--duya-radius-md);
+  background: var(--duya-bg-surface);
+}
+.inlineImageImg {
+  display: block;
+  max-inline-size: min(100%, 600px);
+  max-block-size: 420px;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+.inlineImageActions {
+  position: absolute;
+  inset-block-start: var(--duya-space-2);
+  inset-inline-end: var(--duya-space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--duya-border-subtle);
+  border-radius: var(--duya-radius-item);
+  background: color-mix(in srgb, var(--duya-bg-elevated) 88%, transparent);
+  color: var(--duya-text-primary);
+  backdrop-filter: blur(8px);
+}
+@media (hover: hover) and (pointer: fine) {
+  .inlineImageActions { opacity: 0; transition: opacity .15s ease; }
+  .inlineImageFrame:is(:hover, :focus-within) .inlineImageActions { opacity: 1; }
+}
+.inlineImageActionLink {
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--duya-btn-icon-size);
+  block-size: var(--duya-btn-icon-size);
+  border-radius: var(--duya-radius-control);
+  color: inherit;
+  text-decoration: none;
+}
+.inlineImageActionLink:hover { background: var(--duya-bg-selected); }
+.inlineImageActionLink:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -2px; }
 .card img, .card video { display: block; max-inline-size: min(100%, 600px); max-block-size: 420px; object-fit: contain; }
 .card audio, .card iframe { display: block; max-inline-size: 100%; }
 .card iframe { inline-size: min(450px, 60vw); block-size: 230px; border: 0; background: white; }

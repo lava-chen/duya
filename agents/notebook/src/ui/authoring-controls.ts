@@ -3,6 +3,8 @@ import { EditorView, keymap, placeholder, showTooltip, type Tooltip } from "@cod
 import { findMarkdownProtectedRanges, type TextSpan } from "../engine/doc-state-mirror.js";
 import { blockAt, editorBlocks } from "./editor-blocks.js";
 import { notebookBlockControls } from "./block-gutter.js";
+import { getAiEditSession } from "./ai-edit-widget.js";
+import { createAiWandIcon } from "./inline-diff.js";
 import styles from "./authoring-controls.module.css";
 
 const ranges = new WeakMap<Text, readonly TextSpan[]>();
@@ -76,7 +78,7 @@ const formats: ReadonlyArray<
   { id: "italic", en: "Italic", zh: "斜体", marker: "I", wrap: "*" },
   { id: "strike", en: "Strikethrough", zh: "删除线", marker: "S", wrap: "~~" },
   { id: "code", en: "Inline code", zh: "行内代码", marker: "</>", wrap: "`" },
-  { id: "math", en: "Inline math", zh: "行内公式", marker: "ƒ", wrap: "$" },
+  { id: "math", en: "Inline math", zh: "行内公式", marker: "√x", wrap: "$" },
   { id: "link", en: "Link", zh: "链接", marker: "↗" },
 ];
 
@@ -171,7 +173,8 @@ function insertMarkdownLink(view: EditorView): boolean {
 
 export interface AuthoringAiActions {
   ready(): boolean;
-  run(mode: "polish" | "tighten", from: number, to: number): void;
+  run(mode: "polish" | "tighten" | "proofread" | "clarify", from: number, to: number): void;
+  openEdit?(from: number, to: number): void;
 }
 
 export function notebookAuthoringControls(zh: boolean, options?: { ai?: AuthoringAiActions }) {
@@ -275,67 +278,126 @@ export function notebookAuthoringControls(zh: boolean, options?: { ai?: Authorin
         };
       }
       if (tr.state.field(selectedBlock)) return null;
+      if (getAiEditSession(tr.state)) return null;
       const forceRefresh = tr.effects.some(effect => effect.is(refreshAuthoringControls));
       if (!forceRefresh && !tr.docChanged && !tr.selection) return previous && !tr.startState.field(menuState) ? previous : null;
       const selection = tr.state.selection.main;
       const { from, to } = selection;
-      if (from === to || tr.state.selection.ranges.length !== 1 ||
-          tr.state.doc.lineAt(from).number !== tr.state.doc.lineAt(to).number ||
-          protectedText(tr.state.doc, from, to)) return null;
+      if (from === to || tr.state.selection.ranges.length !== 1) return null;
       const selected = tr.state.sliceDoc(from, to);
-      if (!selected || selected !== selected.trim()) return null;
-      const applicable = formats.filter(item => "wrap" in item
-        ? !selected.includes(item.wrap[0])
-        : !selected.includes("[") && !selected.includes("]"));
-      const showAi = Boolean(options?.ai?.ready() && selected.length >= 4);
+      if (!selected.trim()) return null;
+      const isSingleLine = tr.state.doc.lineAt(from).number === tr.state.doc.lineAt(to).number;
+      const isProtected = protectedText(tr.state.doc, from, to);
+      const applicable = isSingleLine && !isProtected && selected === selected.trim()
+        ? formats.filter(item => "wrap" in item
+          ? !selected.includes(item.wrap[0])
+          : !selected.includes("[") && !selected.includes("]"))
+        : [];
+      const showAi = Boolean(options?.ai?.ready() && selected.trim().length >= 2);
       if (!applicable.length && !showAi) return null;
+      const ai = options?.ai;
       return {
         pos: from, end: to, above: true,
         create(view) {
-          const dom = view.dom.ownerDocument.createElement("div");
-          dom.className = styles.formatBar;
+          const doc = view.dom.ownerDocument;
+          const dom = doc.createElement("div");
+          dom.className = showAi ? styles.selectionPopover : styles.formatBar;
           dom.setAttribute("role", "group");
           dom.setAttribute("aria-label", zh ? "文字格式" : "Text formatting");
-          for (const item of applicable) {
-            const button = view.dom.ownerDocument.createElement("button");
-            button.type = "button";
-            button.textContent = item.marker;
-            button.title = zh ? item.zh : item.en;
-            button.setAttribute("aria-label", button.title);
-            button.onmousedown = event => event.preventDefault();
-            button.onclick = () => {
-              const current = view.state.selection.main;
-              if (current.from !== from || current.to !== to || view.state.sliceDoc(from, to) !== selected) return;
-              if ("wrap" in item) toggleInlineFormat(view, item.wrap);
-              else insertMarkdownLink(view);
-              view.focus();
-            };
-            dom.append(button);
+
+          const stillValid = () => {
+            const current = view.state.selection.main;
+            return current.from === from && current.to === to && view.state.sliceDoc(from, to) === selected;
+          };
+
+          const formatRowItems = showAi && ai ? formats : applicable;
+          if (formatRowItems.length) {
+            const formatRow = showAi ? doc.createElement("div") : dom;
+            if (showAi) formatRow.className = styles.popoverFormatRow;
+            for (const item of formatRowItems) {
+              const canApply = applicable.includes(item);
+              const button = doc.createElement("button");
+              button.type = "button";
+              button.textContent = item.marker;
+              button.title = zh ? item.zh : item.en;
+              button.setAttribute("aria-label", button.title);
+              if (!canApply) {
+                button.disabled = true;
+                button.setAttribute("aria-disabled", "true");
+              }
+              if (item.id === "bold") button.style.fontWeight = "700";
+              if (item.id === "italic") button.style.fontStyle = "italic";
+              if (item.id === "strike") button.style.textDecoration = "line-through";
+              button.onmousedown = event => event.preventDefault();
+              button.onclick = () => {
+                if (!canApply || !stillValid()) return;
+                if ("wrap" in item) toggleInlineFormat(view, item.wrap);
+                else insertMarkdownLink(view);
+                view.focus();
+              };
+              formatRow.append(button);
+            }
+            if (showAi) dom.append(formatRow);
           }
-          if (showAi && options?.ai) {
-            if (applicable.length) {
-              const sep = view.dom.ownerDocument.createElement("span");
-              sep.className = styles.formatSep;
+
+          if (showAi && ai) {
+            const sepTop = doc.createElement("div");
+            sepTop.className = styles.popoverDivider;
+            sepTop.setAttribute("aria-hidden", "true");
+            dom.append(sepTop);
+
+            if (selected.trim().length >= 4) {
+              const sectionLabel = doc.createElement("div");
+              sectionLabel.className = styles.popoverLabel;
+              sectionLabel.textContent = zh ? "技能" : "Skills";
+              dom.append(sectionLabel);
+
+              const skillList = doc.createElement("div");
+              skillList.className = styles.popoverSkills;
+              for (const [mode, label] of [
+                ["polish", zh ? "提升写作" : "Polish"],
+                ["proofread", zh ? "校对" : "Proofread"],
+                ["tighten", zh ? "精简" : "Tighten"],
+                ["clarify", zh ? "解释" : "Clarify"],
+              ] as const) {
+                const button = doc.createElement("button");
+                button.type = "button";
+                button.className = styles.popoverAction;
+                button.textContent = label;
+                button.setAttribute("aria-label", label);
+                button.onmousedown = event => event.preventDefault();
+                button.onclick = () => {
+                  if (!stillValid()) return;
+                  ai.run(mode, from, to);
+                  view.focus();
+                };
+                skillList.append(button);
+              }
+              dom.append(skillList);
+
+              const sep = doc.createElement("div");
+              sep.className = styles.popoverDivider;
               sep.setAttribute("aria-hidden", "true");
               dom.append(sep);
             }
-            for (const [mode, label] of [
-              ["polish", zh ? "润色" : "Polish"],
-              ["tighten", zh ? "精简" : "Tighten"],
-            ] as const) {
-              const button = view.dom.ownerDocument.createElement("button");
-              button.type = "button";
-              button.className = styles.formatAiBtn;
-              button.textContent = label;
-              button.setAttribute("aria-label", label);
-              button.onmousedown = event => event.preventDefault();
-              button.onclick = () => {
-                const current = view.state.selection.main;
-                if (current.from !== from || current.to !== to || view.state.sliceDoc(from, to) !== selected) return;
-                options.ai?.run(mode, from, to);
-                view.focus();
+
+            if (ai.openEdit) {
+              const editBtn = doc.createElement("button");
+              editBtn.type = "button";
+              editBtn.className = `${styles.popoverAction} ${styles.popoverAiTrigger}`;
+              const iconWrap = doc.createElement("span");
+              iconWrap.className = styles.popoverAiIcon;
+              iconWrap.append(createAiWandIcon(doc, 15));
+              const label = doc.createElement("span");
+              label.textContent = zh ? "使用 AI 编辑" : "Edit with AI";
+              editBtn.append(iconWrap, label);
+              editBtn.setAttribute("aria-label", zh ? "使用 AI 编辑" : "Edit with AI");
+              editBtn.onmousedown = event => event.preventDefault();
+              editBtn.onclick = () => {
+                if (!stillValid()) return;
+                ai.openEdit?.(from, to);
               };
-              dom.append(button);
+              dom.append(editBtn);
             }
           }
           return { dom };

@@ -73,6 +73,8 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
   pinnedUserMessageTokens?: number;
   /** Optional custom system prompt for the epoch compaction summarizer. */
   snapshotSystemPrompt?: string;
+  /** Optional fallback model profile used once when the primary compaction attempt degrades. */
+  fallbackModelProfile?: string;
   /** Attempt to reuse the main turn's prompt prefix for prompt-cache hits before falling back. Default true. */
   sharedPrefix?: boolean;
   /** @deprecated Character thresholds are replaced by token budgets; ignored by the planner. */
@@ -96,9 +98,10 @@ const DEFAULTS = {
   pinnedUserMessageTokens: 4_000,
 } as const;
 
-type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "minEntries" | "snapshotSystemPrompt" | keyof WorkingBudgetConfig>> & {
+type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "minEntries" | "snapshotSystemPrompt" | "fallbackModelProfile" | keyof WorkingBudgetConfig>> & {
   budget: number;
   snapshotSystemPrompt?: string;
+  fallbackModelProfile?: string;
   // cacheTtlMs comes from ModelContextLimits via WorkingBudgetConfig, so the
   // Omit above strips it; it is a policy input (not a budget input), so it is
   // resolved through explicitly and must stay required here.
@@ -128,6 +131,7 @@ export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): Re
     pinnedUserMessageTokens: policy.pinnedUserMessageTokens ?? DEFAULTS.pinnedUserMessageTokens,
     sharedPrefix: policy.sharedPrefix ?? true,
     ...(policy.snapshotSystemPrompt?.trim() ? { snapshotSystemPrompt: policy.snapshotSystemPrompt.trim() } : {}),
+    ...(policy.fallbackModelProfile?.trim() ? { fallbackModelProfile: policy.fallbackModelProfile.trim() } : {}),
     budget: context.budget,
   };
 }
@@ -358,6 +362,8 @@ export interface RunEpochCompactionOptions {
   readonly fit?: CompactionFitOptions;
   readonly maskRetained?: boolean;
   readonly summaryTokenLimit?: number;
+  /** Optional fallback model profile used once when the primary compaction attempt degrades. */
+  readonly fallbackModelProfile?: string;
   /** Main turn prefix for cache-reusing shared-prefix compaction. */
   readonly sharedPrefix?: SharedCompactionPrefix;
 }
@@ -389,6 +395,7 @@ interface EpochPreparation {
   pinnedUserMessages: string[];
   epoch: number;
   profile: string;
+  fallbackModelProfile?: string;
   policy: ResolvedPolicy;
   summaryInputLimit: number;
   sharedPrefix?: SharedCompactionPrefix;
@@ -415,8 +422,10 @@ export function prepareEpochCompaction(
   const summaryWindow = resolveContextBudget(options.policy);
   const summaryInputLimit = Math.floor((summaryWindow.window - summaryWindow.safetyTokens - policy.summaryMaxTokens) /
     (options.fit?.density ?? 1));
+  const fallbackModelProfile = options.fallbackModelProfile?.trim() || policy.fallbackModelProfile;
   return { folded, segments, previous, policy, summaryInputLimit, projection: options.projection,
     previousActorId: entries[snapshotIndex]?.actor_id, epoch: (state.compactionEpoch ?? 0) + 1, profile: state.modelProfile,
+    ...(fallbackModelProfile ? { fallbackModelProfile } : {}),
     tailStartEntryId: cutIndex === undefined ? null : (entries[cutIndex]?.entry_id ?? null),
     lastFoldedId: folded[folded.length - 1]!.entry_id,
     pinnedUserMessages: mergePinnedUserMessages(previous?.pinnedUserMessages ?? [], folded, policy.pinnedUserMessageTokens),
@@ -494,13 +503,24 @@ export function chooseCompactionFit(
   return null;
 }
 
+const CONTENT_POLICY_ERROR_RE =
+  /content[_\s-]?(?:policy|filter|moderation|safety)|safety[_\s-]?(?:system|filter|block|violation)|policy[_\s-]?violation|unsafe[_\s-]?content/i;
+
+function isContentPolicyError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const obj = err as { code?: unknown; message?: unknown };
+  const code = typeof obj.code === "string" ? obj.code : "";
+  const message = typeof obj.message === "string" ? obj.message : "";
+  return CONTENT_POLICY_ERROR_RE.test(code) || CONTENT_POLICY_ERROR_RE.test(message);
+}
+
 export async function generateEpochCompaction(
   rt: RuntimeHandle<CodingControlState>, prepared: EpochPreparation,
   signal?: AbortSignal,
   onUsage?: (tokens: number) => void,
   staged?: { admitted(record: DurableModelRequest): void; responded(entry: DraftEntryInput): void },
 ): Promise<CodingCompactionEntry | null> {
-  const { folded, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile, summaryInputLimit } = prepared;
+  const { folded, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile, fallbackModelProfile, summaryInputLimit } = prepared;
   const recallEnabled = prepared.projection?.archivedHistoryEnabled === true;
   const labels = recallEnabled ? labelRecallSources(folded, rt.actorId, prepared.projection?.archiveRecallSource) : new Map<string, number>();
   const recallSources = new Map([...labels].map(([entryId, label]) => [label, entryId]));
@@ -520,112 +540,139 @@ export async function generateEpochCompaction(
   // Speculation must not append to the Actor head while foreground tools or
   // input are committing. Multi-request folds stay in the foreground.
   if (staged && chunks.length !== 1) return null;
-  let summary = previousSummary;
-  let recallHints: NonNullable<CodingCompactionEntry["recallHints"]> = [];
-  let degradedReason: string | null = segments.length > 0 && chunks.length === 0
-    ? "insufficient snapshot input budget" : null;
-  for (let index = 0; index < chunks.length; index++) {
-    const request: ModelCompleteRequest = {
-      system: [{ text: snapshotSystemPrompt }],
-      messages: [{
-        role: "user",
-        content: [{
-          type: "text",
-          text: buildSnapshotUserPrompt(summary, chunks[index]!, { index, total: chunks.length }),
-        }],
-      }],
-      maxTokens: policy.summaryMaxTokens,
-    };
-    const invokeCandidate = async (candidate: ModelCompleteRequest, slotSuffix = "") => {
-      const profileBinding = await modelBinding(rt, profile);
-      const accessFingerprint = await modelAccessFingerprint(rt);
-      const slot = signal ? undefined : `compact:${epoch}:${profile}:${lastFoldedId}:${index}${slotSuffix}`;
-      const saved = slot ? findCompactionRequest(rt, slot) : undefined;
-      const preparedReq = saved
-        ? { record: saved, request: resumeModelRequest(rt, saved, accessFingerprint, profileBinding) }
-        : await persistModelRequest(rt, candidate, {
-          profile, accessFingerprint, modelBinding: profileBinding, slot, stream: false,
-          purpose: signal ? "staged_compaction" : "compaction",
-          sourceEntries: folded.map(entry => entry.entry_id),
-          estimates: captureRequestContext(candidate, resolveContextBudget(), estimateRequestTokens(candidate),
-            candidate.maxTokens, () => false),
-        });
-      requireModelRequestAccess(preparedReq.record, await modelAccessFingerprint(rt), await modelBinding(rt, preparedReq.record.profile));
-      staged?.admitted(preparedReq.record);
-      const { callId, response } = await invokeModel(
-        rt, preparedReq.record.profile, preparedReq.request, {
-          idempotencyKey: preparedReq.record.idempotencyKey,
-          requireReconciliation: true,
-          ...(signal ? { signal, timeoutMs: 18_000, maxAttempts: 1 } : {}),
-          stream: false,
-          emitDeltas: false,
-        },
-      );
-      const entry = modelResponseEntry(preparedReq.record, callId, response);
-      if (staged) staged.responded(entry);
-      else if (!rt.entries.some(item => item.kind === entry.kind &&
-        (item.data as { requestId?: string } | null)?.requestId === preparedReq.record.requestId)) {
-        await rt.commit({ appendEntries: [entry] });
-      }
-      const usage = response.usage;
-      if (usage) onUsage?.((usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) +
-        (usage.cacheWriteTokens ?? 0) + (usage.outputTokens ?? 0));
-      return response;
-    };
 
-    let response: Awaited<ReturnType<typeof invokeCandidate>> | undefined;
-    if (policy.sharedPrefix && prepared.sharedPrefix && chunks.length === 1) {
-      const controlPrompt = [
-        snapshotSystemPrompt,
-        "Do NOT call any tools. Produce only the structured snapshot summary text for the conversation above.",
-        buildSnapshotUserPrompt(summary, chunks[index]!, { index: 0, total: 1 }),
-      ].join("\n\n");
-      const sharedRequest = buildSharedPrefixCompactionRequest(
-        prepared.sharedPrefix,
-        controlPrompt,
-        policy.summaryMaxTokens,
-      );
-      if (estimateRequestTokens(sharedRequest) <= summaryInputLimit) {
-        try {
-          const sharedResponse = await invokeCandidate(sharedRequest, ":sp");
-          const sharedText = extractText(sharedResponse.content);
-          if (
-            sharedText &&
-            sharedResponse.stopReason !== "tool_use" &&
-            sharedResponse.stopReason !== "max_tokens"
-          ) {
-            response = sharedResponse;
+  const runAttempt = async (attemptProfile: string, slotSuffix: string) => {
+    let summary = previousSummary;
+    let recallHints: NonNullable<CodingCompactionEntry["recallHints"]> = [];
+    let degradedReason: string | null = segments.length > 0 && chunks.length === 0
+      ? "insufficient snapshot input budget" : null;
+    let contentPolicyBlocked = false;
+    let budgetBlocked = degradedReason !== null;
+
+    for (let index = 0; index < chunks.length; index++) {
+      const request: ModelCompleteRequest = {
+        system: [{ text: snapshotSystemPrompt }],
+        messages: [{
+          role: "user",
+          content: [{
+            type: "text",
+            text: buildSnapshotUserPrompt(summary, chunks[index]!, { index, total: chunks.length }),
+          }],
+        }],
+        maxTokens: policy.summaryMaxTokens,
+      };
+      const invokeCandidate = async (candidate: ModelCompleteRequest, extraSuffix = "") => {
+        const profileBinding = await modelBinding(rt, attemptProfile);
+        const accessFingerprint = await modelAccessFingerprint(rt);
+        const slot = signal ? undefined : `compact:${epoch}:${attemptProfile}:${lastFoldedId}:${index}${extraSuffix}`;
+        const saved = slot ? findCompactionRequest(rt, slot) : undefined;
+        const preparedReq = saved
+          ? { record: saved, request: resumeModelRequest(rt, saved, accessFingerprint, profileBinding) }
+          : await persistModelRequest(rt, candidate, {
+            profile: attemptProfile, accessFingerprint, modelBinding: profileBinding, slot, stream: false,
+            purpose: signal ? "staged_compaction" : "compaction",
+            sourceEntries: folded.map(entry => entry.entry_id),
+            estimates: captureRequestContext(candidate, resolveContextBudget(), estimateRequestTokens(candidate),
+              candidate.maxTokens, () => false),
+          });
+        requireModelRequestAccess(preparedReq.record, await modelAccessFingerprint(rt), await modelBinding(rt, preparedReq.record.profile));
+        staged?.admitted(preparedReq.record);
+        const { callId, response } = await invokeModel(
+          rt, preparedReq.record.profile, preparedReq.request, {
+            idempotencyKey: preparedReq.record.idempotencyKey,
+            requireReconciliation: true,
+            ...(signal ? { signal, timeoutMs: 18_000, maxAttempts: 1 } : {}),
+            stream: false,
+            emitDeltas: false,
+          },
+        );
+        const entry = modelResponseEntry(preparedReq.record, callId, response);
+        if (staged) staged.responded(entry);
+        else if (!rt.entries.some(item => item.kind === entry.kind &&
+          (item.data as { requestId?: string } | null)?.requestId === preparedReq.record.requestId)) {
+          await rt.commit({ appendEntries: [entry] });
+        }
+        const usage = response.usage;
+        if (usage) onUsage?.((usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) +
+          (usage.cacheWriteTokens ?? 0) + (usage.outputTokens ?? 0));
+        return response;
+      };
+
+      let response: Awaited<ReturnType<typeof invokeCandidate>> | undefined;
+      if (slotSuffix === "" && policy.sharedPrefix && prepared.sharedPrefix && chunks.length === 1) {
+        const controlPrompt = [
+          snapshotSystemPrompt,
+          "Do NOT call any tools. Produce only the structured snapshot summary text for the conversation above.",
+          buildSnapshotUserPrompt(summary, chunks[index]!, { index: 0, total: 1 }),
+        ].join("\n\n");
+        const sharedRequest = buildSharedPrefixCompactionRequest(
+          prepared.sharedPrefix,
+          controlPrompt,
+          policy.summaryMaxTokens,
+        );
+        if (estimateRequestTokens(sharedRequest) <= summaryInputLimit) {
+          try {
+            const sharedResponse = await invokeCandidate(sharedRequest, ":sp");
+            const sharedText = extractText(sharedResponse.content);
+            if (
+              sharedText &&
+              sharedResponse.stopReason !== "tool_use" &&
+              sharedResponse.stopReason !== "max_tokens"
+            ) {
+              response = sharedResponse;
+            }
+          } catch (err) {
+            if (isCancelledError(err)) throw err;
+            // Fall back to the isolated request below on any shared-prefix failure.
           }
-        } catch (err) {
-          if (isCancelledError(err)) throw err;
-          // Fall back to the isolated request below on any shared-prefix failure.
         }
       }
-    }
 
-    if (!response && estimateRequestTokens(request) > summaryInputLimit) {
-      degradedReason = "snapshot input budget exceeded";
-      break;
-    }
-    try {
-      response ??= await invokeCandidate(request);
-      const text = extractText(response.content);
-      if (!text || response.stopReason === "max_tokens" || response.stopReason === "tool_use") {
-        degradedReason = !text ? "empty summary" : `incomplete summary (${response.stopReason})`;
+      if (!response && estimateRequestTokens(request) > summaryInputLimit) {
+        degradedReason = "snapshot input budget exceeded";
+        budgetBlocked = true;
         break;
       }
-      const parsed = parseRecallHints(text, recallSources);
-      if (!parsed.summary) { degradedReason = "empty summary after recall extraction"; break; }
-      recallHints = mergeRecallHints(recallHints, parsed.hints);
-      summary = groundSnapshotSummary(parsed.summary, { sourceSegments: segments,
-        previousSummary: previous?.groundedPaths ? previousSummary : undefined });
-    } catch (err) {
-      if (isCancelledError(err)) throw err;
-      degradedReason = err instanceof Error ? err.message.slice(0, 160) : "summarizer failed";
-      break;
+      try {
+        response ??= await invokeCandidate(request, slotSuffix);
+        const text = extractText(response.content);
+        if (!text || response.stopReason === "max_tokens" || response.stopReason === "tool_use") {
+          degradedReason = !text ? "empty summary" : `incomplete summary (${response.stopReason})`;
+          break;
+        }
+        const parsed = parseRecallHints(text, recallSources);
+        if (!parsed.summary) { degradedReason = "empty summary after recall extraction"; break; }
+        recallHints = mergeRecallHints(recallHints, parsed.hints);
+        summary = groundSnapshotSummary(parsed.summary, { sourceSegments: segments,
+          previousSummary: previous?.groundedPaths ? previousSummary : undefined });
+      } catch (err) {
+        if (isCancelledError(err)) throw err;
+        contentPolicyBlocked = isContentPolicyError(err);
+        degradedReason = err instanceof Error ? err.message.slice(0, 160) : "summarizer failed";
+        break;
+      }
+    }
+
+    return { summary, recallHints, degradedReason, contentPolicyBlocked, budgetBlocked };
+  };
+
+  let outcome = await runAttempt(profile, "");
+  if (
+    outcome.degradedReason !== null &&
+    !outcome.contentPolicyBlocked &&
+    !outcome.budgetBlocked &&
+    !signal?.aborted &&
+    fallbackModelProfile &&
+    fallbackModelProfile !== profile
+  ) {
+    // Retry once on the configured fallback profile; avoid re-running after policy or budget errors.
+    const fallbackOutcome = await runAttempt(fallbackModelProfile, ":fb");
+    if (fallbackOutcome.degradedReason === null) {
+      outcome = fallbackOutcome;
     }
   }
 
+  const { summary, recallHints, degradedReason } = outcome;
   const degraded = degradedReason !== null;
   if (signal && (signal.aborted || degraded)) return null;
   return {

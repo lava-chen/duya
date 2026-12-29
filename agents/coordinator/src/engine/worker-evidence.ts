@@ -1,5 +1,7 @@
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { maxArtifactChecks, validArtifactPath } from "../artifact-evidence.js";
 import type { HarnessActors } from "@duya-ai/harness-sdk";
+import { assembleWorkerEvidenceBrief } from "./evidence-brief.js";
 import { object, type ProjectAgent } from "./project-store.js";
 
 const maxPages = 3;
@@ -34,8 +36,11 @@ export async function readWorkerEvidence(
   let head: string | null = null;
   let receipt: { entryId: string; data: Record<string, unknown> } | undefined;
   let goal: string | undefined;
+  const collectedPages: StateEntryRecord[][] = [];
   for (let page = 0; page < maxPages; page++) {
     const { entries } = await actors.entries({ actor_id: worker.id, head_entry_id: head, after_seq: null, limit: pageSize });
+    // Reuse already-fetched pages for the evidence brief instead of issuing extra RPCs.
+    collectedPages.push(entries);
     for (let index = entries.length - 1; index >= 0; index--) {
       const entry = entries[index]!;
       const data = object(entry.data);
@@ -84,6 +89,8 @@ export async function readWorkerEvidence(
       delete trackedJob.artifactEvidence;
     }
   }
+  const collectedEntries = collectedPages.reverse().flat();
+  const evidenceBrief = assembleWorkerEvidenceBrief(collectedEntries, jobId);
   return {
     ...identity, state: "committed_result" as const, worker_status: receipt.data.status,
     receipt_entry_id: receipt.entryId, goal: goal ?? null,
@@ -100,6 +107,7 @@ export async function readWorkerEvidence(
     claimed_verification: strings(receipt.data.verification),
     open_questions: strings(receipt.data.open_questions),
     artifact_checks: artifactChecks, omitted_artifact_checks: Math.max(0, claims.length - maxArtifactChecks),
+    evidence_brief: evidenceBrief,
     check_scope: "Artifact checks show current existence only. They do not establish authorship, contents, test execution, or acceptance.",
   };
 }

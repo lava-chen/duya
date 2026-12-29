@@ -6,6 +6,8 @@ export const CodingMentionSources = createContext<(actorId: string | null)=>read
 export const CodingMcpServices=createContext<{
   list?:()=>Promise<readonly import("@duya/ui").HostMcpService[]>;
   manage?:()=>void;
+  prepare?:(workspace:string)=>Promise<unknown>;
+  attach?:(actorId:string,server:string)=>Promise<unknown>;
 } | undefined>(undefined);
 
 /** Desktop may offer an explicitly reviewed browser excerpt for a selected draft. */

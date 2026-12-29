@@ -1,23 +1,25 @@
 import React, { useEffect, useState } from "react";
 import type { HostContext } from "@duya/ui";
-import { Button, Select } from "@duya/ui/primitives";
+import { Button, Icon, Select } from "@duya/ui/primitives";
 import styles from "./published-files.module.css";
 
 type Port = NonNullable<HostContext["pluginService"]>;
 type Translate = (cn: string, en: string) => string;
 type Preview = { workspace: string; modelLabel: string; endpoint: string; local: boolean; approval: unknown; replacesWorkspace?: string; autoPublish?: boolean };
-type State = "unconfigured" | "paused" | "waiting" | "scheduled" | "running" | "review" | "error";
-type Status = { state: State; workspace?: string; scopeId?: string; lastSuccess?: number; nextCheck?: number; reason?: string;
+type State = "projects" | "unconfigured" | "paused" | "waiting" | "scheduled" | "running" | "review" | "error";
+type Project = { id: string; path: string; entries: number; lastSuccess: number | null; nextCheck: number | null;
+  state: "review" | "running" | "waiting" | "paused" | "model" | "failed" | "busy" | "done" };
+type Status = { projects?: Project[]; enabled?: boolean; failed?: boolean; state: State; workspace?: string; scopeId?: string; lastSuccess?: number; nextCheck?: number; reason?: string;
   availableWorkspaces?: string[]; modelLabel?: string; autoPublish?: boolean };
-const states = new Set<State>(["unconfigured", "paused", "waiting", "scheduled", "running", "review", "error"]);
+const states = new Set<State>(["projects", "unconfigured", "paused", "waiting", "scheduled", "running", "review", "error"]);
 function parse(value: unknown): Status | undefined {
   if (!value || typeof value !== "object" || !states.has((value as Status).state)) return;
   return value as Status;
 }
 const folderName = (path: string) => path.split(/[/\\]/).filter(Boolean).pop() || path;
 
-export function DreamingOnboarding({ port, locale, chooseDirectory, onChanged, openReview, openSettings }: {
-  port: Port; locale: string; chooseDirectory?: () => Promise<string | null>; onChanged(): void;
+export function DreamingOnboarding({ scopeId, openScope, port, locale, chooseDirectory, onChanged, openReview, openSettings }: {
+  scopeId: string; openScope(id: string): void; port: Port; locale: string; chooseDirectory?: () => Promise<string | null>; onChanged(): void;
   openReview(scopeId: string): void; openSettings?: () => void;
 }) {
   const t: Translate = (cn, en) => locale.toLowerCase().startsWith("zh") ? cn : en;
@@ -85,6 +87,49 @@ export function DreamingOnboarding({ port, locale, chooseDirectory, onChanged, o
     finally { setBusy(false); }
   }
   if (!status && !error) return null;
+  if (status?.state === "projects") {
+    const projects = status.projects ?? [];
+    const labels = {
+      review: t("待审核", "Needs review"), running: t("正在整理", "Reflecting"),
+      model: t("请在 Coding 设置中检查模型", "Check model in Coding settings"),
+      busy: t("等待前台任务结束", "Waiting for foreground tasks"),
+      failed: t("整理失败，将自动重试", "Failed · will retry"), paused: t("已暂停", "Paused"),
+      done: t("已整理", "Completed"), waiting: t("等待会话空闲", "Waiting for idle time"),
+    };
+    const rank = (p: Project) => ({ review: 0, model: 1, failed: 1, running: 2, busy: 3, waiting: 3, done: 4, paused: 5 })[p.state];
+    const rows = [...projects].sort((a, b) => rank(a) - rank(b) || (b.lastSuccess ?? 0) - (a.lastSuccess ?? 0));
+    const date = (ms: number) => new Date(ms).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    if (scopeId !== "personal") return <button type="button" className={styles.returnLink} onClick={() => openScope("personal")}>
+      <Icon name="back" />{t("全部项目", "All projects")}</button>;
+    const enabled = status.enabled !== false;
+    return <section className={styles.activity} aria-label={t("记忆整理", "Memory reflection")}>
+      <header className={styles.activityHeader}>
+        <div><h2>{t("项目记忆", "Project memories")}</h2>
+          <span className={styles.meta}>{status.modelLabel}</span></div>
+        <span role="status" className={styles.indicator} data-enabled={enabled && !error && !status.failed}>
+          {error || status.failed ? t("状态异常", "Needs attention") : enabled ? t("自动生成已开启", "Automatic generation on") : t("自动生成已关闭", "Automatic generation off")}
+        </span>
+      </header>
+      {error && <p role="alert">{t("无法刷新，以下为上次读取的状态。", "Could not refresh. Showing the last known status.")}</p>}
+      {rows.length ? <ul className={styles.projects}>{rows.map(row => <li key={row.id}>
+        <button type="button" onClick={() => row.state === "review" ? openReview(row.id) : openScope(row.id)}>
+          <Icon name="folder" />
+          <span className={styles.projectName} title={row.path}><strong>{folderName(row.path)}</strong>
+            <small>{row.path}</small></span>
+          <span className={styles.projectState} data-state={row.state}>
+            <strong>{labels[row.state]}</strong>
+            <small>{t(`${row.entries} 条记忆`, `${row.entries} saved`)}
+              {row.lastSuccess && " · " + t("上次整理 ", "Last run ") + date(row.lastSuccess)}
+              {row.nextCheck && <span className={styles.nextCheck}>{t("下次检查 ", "Next check ")}{date(row.nextCheck)}</span>}</small>
+          </span>
+          <Icon name="chevron" />
+        </button>
+      </li>)}</ul> : <div className={styles.zero}>
+        <Icon name="chat" /><div><strong>{enabled ? t("等待新的 Coding 会话", "Waiting for a new Coding session") : t("自动生成已暂停", "Generation paused")}</strong>
+        <p>{enabled ? t("会话空闲约 1 分钟后开始整理。每个项目单独保存，无需选择文件夹。", "After about a minute of inactivity, Dreaming organizes each project separately. No folder selection needed.")
+          : t("在 Coding 设置中打开「自动生成记忆」即可继续。", "Turn on automatic generation in Coding settings to resume.")}</p></div></div>}
+    </section>;
+  }
   const active = status?.state !== "unconfigured" && status?.state !== "paused" && !!status?.workspace;
   const target = workspace || status?.workspace || "";
   const label = status && ({
@@ -111,8 +156,9 @@ export function DreamingOnboarding({ port, locale, chooseDirectory, onChanged, o
       <div className={styles.onboardingText}>
         <h2>{t("自动整理记忆", "Automatic memory reflection")}</h2>
         {status?.workspace ? <p title={status.workspace}>{folderName(status.workspace)} · {label}</p> :
-          <p>{t("选择一个工作区，让 Dreaming 从新的 Coding 会话中整理长期记忆。", "Choose a workspace and Dreaming will organize long-term memories from new Coding sessions.")}</p>}
+          <p>{t("在 Coding 设置中开启「自动生成记忆」，即可按项目整理新会话。也可以只授权一个工作区。", "Turn on automatic generation in Coding settings for all projects, or authorize a single workspace here.")}</p>}
       </div>
+      {status?.state === "unconfigured" && !preview && !error && openSettings && <Button onClick={openSettings}>{t("打开插件设置", "Open plugin settings")}</Button>}
       {chooseDirectory && <Button disabled={busy} onClick={() => void choose()}>
         {target ? t("更换工作区", "Change workspace") : t("选择工作区", "Choose workspace")}
       </Button>}

@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 
 const appDir = fileURLToPath(new URL("../", import.meta.url));
 const root = await mkdtemp(join(tmpdir(), "duya-codegraph-desktop-"));
-const data = join(root, "data"), project = join(root, "project"), unrelated = join(root, "unrelated");
+const data = join(root, "data"), project = process.env.DUYA_CODEGRAPH_REPO ? resolve(appDir, "../..") : join(root, "project"), unrelated = join(root, "unrelated");
 let app, client;
 try {
-  await Promise.all([data, project, unrelated].map(path => mkdir(path, { mode: 0o700 })));
-  await writeFile(join(project, "demo.py"), "def workspace_marker_cg():\n    return 17\n");
+  await Promise.all([data, ...(process.env.DUYA_CODEGRAPH_REPO ? [] : [project]), unrelated].map(path => mkdir(path, { mode: 0o700 })));
+  if (!process.env.DUYA_CODEGRAPH_REPO) await writeFile(join(project, "demo.py"), "def workspace_marker_cg():\n    return 17\n");
   await writeFile(join(data, "plugins.json"), JSON.stringify({ settings: { "builtin:duya-coding": {
     revision: 1, value: { memory: { providerId: "builtin:duya-dreaming", enabled: true, readPersonal: true } },
   } } }), { mode: 0o600 });
@@ -48,6 +48,7 @@ try {
   const { resources } = await client.resources.list("/ext/mcp/");
   const descriptor = resources.find(row => /^\/ext\/mcp\/codegraph-[a-f0-9]{40}\/tools\/codegraph_explore\/[a-f0-9]{64}$/.test(row.resource));
   assert.ok(descriptor, "The isolated Codegraph query is not registered");
+  assert.equal(await page.evaluate(id => window.duyaHost.pluginService(id, "workspace-tool-health", "status"), plugin), "ready");
   const { grants } = await client.resources.grants(created.actor_id);
   assert.ok(grants.some(g => g.resource_pattern === descriptor.resource && g.actions.includes("call")),
     "Protected Coding actor is missing the precise Codegraph grant");
@@ -58,7 +59,7 @@ try {
     import { connectHarness } from ${JSON.stringify(new URL("../../../sdk/typescript/packages/harness-sdk/index.mjs", import.meta.url).href)};
     const k = await connectHarness(), boot = await k.bootstrap(), msg = await k.receive({timeoutMs:5000});
     let data;
-    try { data = (await k.invoke(msg.payload.resource, "call", {query:"workspace_marker_cg"}, {idempotencyKey:"query"})).output; }
+    try { data = (await k.invoke(msg.payload.resource, "call", {query:${JSON.stringify(process.env.DUYA_CODEGRAPH_REPO ? "scopedCodegraphRoot" : "workspace_marker_cg")}}, {idempotencyKey:"query"})).output; }
     catch (error) { data = { error: error.message }; }
     const entry_id = "smoke-" + k.actorId;
     await k.commit({expectedCheckpointSeq:boot.checkpoint?.cp_seq ?? 0,controlState:{},ackedSeqs:[msg.seq],
@@ -75,7 +76,7 @@ try {
     await expect.poll(async () => !!(entry = (await client.actors.entries({ actor_id })).entries.find(row => row.kind === "fixture.result")), { timeout: 10_000 }).toBe(true);
     return JSON.stringify(entry.data);
   };
-  assert.match(await invoke(project, "allowed-cg"), /def workspace_marker_cg/);
+  assert.match(await invoke(project, "allowed-cg"), process.env.DUYA_CODEGRAPH_REPO ? /function scopedCodegraphRoot/ : /def workspace_marker_cg/);
   assert.match(await invoke(unrelated, "other-cg"), /only to its authorized workspace/);
   assert.deepEqual(JSON.parse(await readFile(join(data, "mcp.json"), "utf8"))[0].transport,
     { type: "stdio", command: "codegraph", args: ["serve", "--mcp"] });

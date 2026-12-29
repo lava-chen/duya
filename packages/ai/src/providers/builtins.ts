@@ -1,3 +1,4 @@
+import type { ModelCapability } from "@duya-ai/protocol/model-catalog";
 import { anthropicOAuth } from "../auth/anthropic.js";
 import { githubCopilotOAuth, GITHUB_COPILOT_HEADERS } from "../auth/github-copilot.js";
 import { kimiCodingOAuth } from "../auth/kimi-coding.js";
@@ -17,11 +18,13 @@ import {
   type DiscoverModelsContext,
   type DiscoverModelsResult,
 } from "../catalog/discovery.js";
-import { createGeminiLiveAdapter } from "./google/realtime.js";
-import { createOpenAIRealtimeAdapter } from "./openai/realtime.js";
+import { GEMINI_LIVE_WEBSOCKET_ENDPOINT } from "./google/realtime-endpoint.js";
+import { OPENAI_REALTIME_WEBSOCKET_ENDPOINT } from "./openai/realtime-endpoint.js";
+import { createGeminiLiveAdapter, GEMINI_LIVE_MODEL, geminiLiveCatalog } from "./google/realtime.js";
+import { createOpenAIRealtimeAdapter, OPENAI_REALTIME_MODEL, openAIRealtimeCatalog } from "./openai/realtime.js";
 import { decideOpenAI, OPENAI_DECISION_ENDPOINT, OPENAI_DECISION_MODEL } from "./openai/decision.js";
 import { decideOpenAIBatch, openAIDecisionBatchFeatures } from "./openai/decision-batch.js";
-import { decideOpenRouter, openRouterDecisionFeatures, OPENROUTER_DECISION_ENDPOINT } from "./openrouter/decision.js";
+import { decideOpenRouter, openRouterDecisionFeatures, OPENROUTER_DECISION_ENDPOINT, openRouterDecisionModels } from "./openrouter/decision.js";
 import type { DecisionProviderDefinition } from "./shared/decision-provider.js";
 
 import type { OAuthStrategy } from "../auth/types.js";
@@ -32,6 +35,25 @@ export interface RealtimeProviderDefinition {
   /** Match explicitly supported models; the Completion API family is independent. */
   supportsModel(modelId: string): boolean;
   createAdapter(apiKey: string): RealtimeAdapter;
+  readonly endpoint?: string;
+}
+
+export interface ProviderCatalogDeclaration {
+  readonly modelId: string;
+  readonly displayName: string;
+  readonly interfaces: readonly Exclude<ModelCapability, { kind: "generation" | "action" }>[];
+}
+
+function realtime(modelId: string, endpoint: string, createAdapter: RealtimeProviderDefinition["createAdapter"]): RealtimeProviderDefinition {
+  return { supportsModel: id => id === modelId, endpoint, createAdapter };
+}
+
+function decisionCatalog(modelId: string, displayName: string, protocol: string, features: ReturnType<typeof openAIDecisionBatchFeatures>, single = false): ProviderCatalogDeclaration {
+  if (!features) throw new Error("Decision catalog declaration has no corresponding executable route");
+  return { modelId, displayName, interfaces: [
+    ...(single ? [{ kind: "decision", id: "duya.decision@1", protocol, ...features } as const] : []),
+    { kind: "decision", id: "duya.decision@2", protocol, ...features },
+  ] };
 }
 
 export interface ProviderDefinition {
@@ -40,6 +62,7 @@ export interface ProviderDefinition {
   baseUrl: string;
   oauth?: OAuthStrategy;
   realtime?: RealtimeProviderDefinition;
+  catalog?: readonly ProviderCatalogDeclaration[];
   decision?: DecisionProviderDefinition;
   buildHeaders?(token: string, authType?: "api_key" | "oauth"): Record<string, string | null>;
   transformBody?(body: Record<string, unknown>, request: ModelCompleteRequest): Record<string, unknown>;
@@ -124,10 +147,8 @@ export const builtinProviders: readonly ProviderDefinition[] = [
     family: "openai-chat",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     discoverModels: createOpenAiCompatibleDiscovery("google"),
-    realtime: {
-      supportsModel: (modelId) => modelId === "gemini-4-live",
-      createAdapter: (apiKey) => createGeminiLiveAdapter({ apiKey }),
-    },
+    realtime: realtime(GEMINI_LIVE_MODEL, GEMINI_LIVE_WEBSOCKET_ENDPOINT, apiKey => createGeminiLiveAdapter({ apiKey })),
+    catalog: [{ modelId: GEMINI_LIVE_MODEL, displayName: "Gemini 4 Live", interfaces: [geminiLiveCatalog] }],
   },
   {
     id: "google-vertex",
@@ -208,10 +229,11 @@ export const builtinProviders: readonly ProviderDefinition[] = [
         decide: (_modelId, request, options) => decideOpenAI({ ...request, model: OPENAI_DECISION_MODEL }, options),
       },
     },
-    realtime: {
-      supportsModel: (modelId) => modelId === "gpt-realtime-2.1",
-      createAdapter: (apiKey) => createOpenAIRealtimeAdapter({ apiKey }),
-    },
+    realtime: realtime(OPENAI_REALTIME_MODEL, OPENAI_REALTIME_WEBSOCKET_ENDPOINT, apiKey => createOpenAIRealtimeAdapter({ apiKey })),
+    catalog: [
+      { modelId: OPENAI_REALTIME_MODEL, displayName: "GPT Realtime 2.1", interfaces: [openAIRealtimeCatalog] },
+      decisionCatalog(OPENAI_DECISION_MODEL, "GPT-6 Luna", "openai-decisions", openAIDecisionBatchFeatures(OPENAI_DECISION_MODEL), true),
+    ],
   },
   {
     // A custom account must always supply its own endpoint; it has no vendor fallback.
@@ -255,6 +277,8 @@ export const builtinProviders: readonly ProviderDefinition[] = [
       endpoint: OPENROUTER_DECISION_ENDPOINT,
       batch: { features: openRouterDecisionFeatures, decide: decideOpenRouter },
     },
+    catalog: openRouterDecisionModels.map(({ modelId, displayName }) =>
+      decisionCatalog(modelId, displayName, "openrouter-decisions", openRouterDecisionFeatures(modelId))),
   },
   {
     id: "qwen-token-plan",
@@ -342,3 +366,44 @@ export const builtinProviders: readonly ProviderDefinition[] = [
     discoverModels: discoverOllamaModels,
   },
 ];
+
+/** Validate executable metadata when registering trusted Provider definitions, not at invocation time. */
+export function assertCatalogRoutes(provider: ProviderDefinition): void {
+  const seen = new Set<string>();
+  for (const model of provider.catalog ?? []) {
+    if (!model.modelId || seen.has(model.modelId) || !model.interfaces.length) throw new Error("Invalid provider catalog model");
+    seen.add(model.modelId);
+    const ids = new Set<string>();
+    for (const spec of model.interfaces) {
+      if (ids.has(spec.id)) throw new Error("Duplicate provider catalog interface");
+      ids.add(spec.id);
+      if (spec.kind === "realtime") {
+        if (spec.id === "duya.realtime@1" && provider.realtime?.supportsModel(model.modelId)) continue;
+      } else if (spec.kind === "decision") {
+        if (spec.id === "duya.decision@1" && provider.decision?.single?.supportsModel(model.modelId)
+            && spec.maxQuestions === 1 && spec.stateKinds.length === 1 && spec.stateKinds[0] === "text"
+            && spec.questionKinds.length === 1 && spec.questionKinds[0] === "choice") continue;
+        const actual = provider.decision?.batch?.features(model.modelId);
+        if (spec.id === "duya.decision@2" && actual
+            && actual.maxQuestions === spec.maxQuestions && actual.maxChoices === spec.maxChoices
+            && actual.maxScoreLevels === spec.maxScoreLevels
+            && actual.stateKinds.join(",") === spec.stateKinds.join(",")
+            && actual.questionKinds.join(",") === spec.questionKinds.join(",")) continue;
+      }
+      throw new Error(`Provider catalog has no matching route for ${provider.id}/${model.modelId}/${spec.id}`);
+    }
+  }
+}
+
+
+/** Host pin only: derived from the same definitions as runtime dispatch. */
+export function builtinInferenceEndpoint(capabilityId: string, model: { providerId: string; modelId: string }): string | undefined {
+  const provider = builtinProviders.find(row => row.id === model.providerId);
+  if (capabilityId === "duya.realtime@1" && provider?.realtime?.supportsModel(model.modelId)) {
+    return provider.realtime.endpoint?.replace(/^wss:/u, "https:");
+  }
+  if (capabilityId === "duya.decision@1" && provider?.decision?.single?.supportsModel(model.modelId)) {
+    return provider.decision.endpoint;
+  }
+  return undefined;
+}

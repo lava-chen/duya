@@ -13,9 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Windows packaging is deferred until Windows OS sandbox and IPC parity
+        # land (aligned with docs/compatibility.md).
         include:
-          - os: windows-2022
-            platform: win
           - os: macos-latest
             platform: mac
           - os: ubuntu-latest
@@ -37,21 +37,17 @@ jobs:
           node-version: 22
           cache: 'npm'
 
-      - name: Setup Python (Windows native modules)
-        if: matrix.os == 'windows-2022'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Setup Python (macOS native modules)
         if: matrix.os == 'macos-latest'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Setup MSVC toolchain (Windows native modules)
-        if: matrix.os == 'windows-2022'
-        uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Linux sandbox dependency (bubblewrap)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
 
       - name: Install dependencies
         run: npm ci
@@ -63,6 +59,13 @@ jobs:
         # the real Electron binary to verify the better-sqlite3 ABI, and
         # exits 1 when the binary is missing.
         run: node node_modules/electron/install.js
+
+      - name: Stage published Kernel daemon (Linux)
+        if: matrix.platform == 'linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: node apps/desktop/scripts/stage-kernel-binary.mjs --from-release --platform linux --arch x64
 
       - name: Build and verify the native shell
         shell: bash
@@ -84,19 +87,13 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        # Explicit bash shell across all platforms. The script below uses
-        # POSIX-only syntax (`[ -z "$VAR" ]`, `unset`) which Windows
-        # PowerShell cannot parse (ParserError "Missing '(' after 'if'").
-        # Pinning to bash lets the same step run on windows-2022, macos,
-        # and ubuntu runners without per-platform wrappers.
         shell: bash
         # Empty CSC_LINK (secret not set) makes electron-builder treat the
         # empty string as a certificate file path, failing with "not a file".
         # Unset empty signing vars and disable auto-discovery so the build
-        # proceeds unsigned instead of crashing. The macOS target config
-        # deliberately produces both arm64 and x64 artifacts from the Apple
-        # Silicon runner; afterPack receives the target architecture for each
-        # pass and rebuilds its native modules accordingly.
+        # proceeds unsigned instead of crashing. On macOS, stage and package
+        # each architecture separately so every .app bundle ships the exact
+        # matching native Mach-O duya-kerneld binary (verified while staged).
         run: |
           if [ -z "$CSC_LINK" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD
@@ -106,24 +103,25 @@ jobs:
           [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] && unset APPLE_APP_SPECIFIC_PASSWORD || true
           [ -z "$APPLE_TEAM_ID" ] && unset APPLE_TEAM_ID || true
           if [ "${{ matrix.platform }}" = "mac" ]; then
-            npm run -w @duya/desktop package:built -- --mac --publish always
+            node apps/desktop/scripts/stage-kernel-binary.mjs --from-release --platform darwin --arch arm64
+            npm run -w @duya/desktop package:built -- --mac --arm64 --publish always
+            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch arm64
+
+            node apps/desktop/scripts/stage-kernel-binary.mjs --from-release --platform darwin --arch x64
+            npm run -w @duya/desktop package:built -- --mac --x64 --publish always
+            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch x64
           else
             npm run -w @duya/desktop package:built -- --publish always
           fi
 
-      - name: Verify packaged artifacts
+      - name: Verify packaged artifacts (Linux)
         # Runs after the build to confirm critical files landed inside the
-        # packaged app (catches afterPack path bugs that only manifest on
-        # macOS where resources live inside the .app bundle).
-        if: success() || failure()
+        # packaged app. macOS architectures are verified inline right after
+        # each arch's staging + packaging pass so byte-for-byte parity checks
+        # match the exact staged binary.
+        if: (success() || failure()) && matrix.platform == 'linux'
         shell: bash
-        run: |
-          if [ "${{ matrix.platform }}" = "mac" ]; then
-            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch arm64
-            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch x64
-          else
-            node apps/desktop/scripts/verify-packaged-parity.mjs
-          fi
+        run: node apps/desktop/scripts/verify-packaged-parity.mjs
 
       - name: Upload artifacts (fallback)
         if: failure()

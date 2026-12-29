@@ -1,10 +1,10 @@
 //! Single-writer Group Commit (`PRAGMA synchronous = FULL`) + read-only pool
 //! implementation of `KernelStorage`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
     mpsc::{self, SyncSender},
 };
@@ -70,6 +70,14 @@ impl SqliteStorageConfig {
     }
 }
 
+const COMMITTED_JOURNAL_CAP: usize = 4096;
+
+#[derive(Default)]
+struct CommittedJournalBuffer {
+    events: HashMap<ActorId, Vec<JournalEvent>>,
+    overflow: HashSet<ActorId>,
+}
+
 type WriteTask = Box<dyn FnOnce(&Connection) -> Box<dyn FnOnce() + Send> + Send>;
 
 pub struct SqliteStorage {
@@ -79,6 +87,7 @@ pub struct SqliteStorage {
     rr_cursor: AtomicUsize,
     #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
     private_apps: std::sync::atomic::AtomicBool,
+    committed_journal: Arc<Mutex<CommittedJournalBuffer>>,
 }
 
 impl SqliteStorage {
@@ -107,10 +116,12 @@ impl SqliteStorage {
         let (tx_chan, rx_chan) =
             mpsc::sync_channel::<WriteTask>(config.write_queue_capacity.max(1));
         let max_group = config.max_group_size.max(1);
+        let committed_journal = Arc::new(Mutex::new(CommittedJournalBuffer::default()));
+        let writer_journal = Arc::clone(&committed_journal);
 
         let handle = thread::Builder::new()
             .name("duya-sqlite-writer".to_string())
-            .spawn(move || writer_loop(writer_conn, rx_chan, max_group))
+            .spawn(move || writer_loop(writer_conn, rx_chan, max_group, writer_journal))
             .map_err(|e| {
                 KernelError::new(
                     KernelErrorCode::InternalError,
@@ -125,6 +136,7 @@ impl SqliteStorage {
             rr_cursor: AtomicUsize::new(0),
             #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
             private_apps: std::sync::atomic::AtomicBool::new(false),
+            committed_journal,
         })
     }
 
@@ -229,7 +241,13 @@ fn open_reader_connection(path: &Path) -> Result<Connection, KernelError> {
 
 /// Group Commit loop: coalesces up to `max_group_size` queued writes into one
 /// `BEGIN IMMEDIATE ... COMMIT` transaction, isolating each op with a `SAVEPOINT`.
-fn writer_loop(conn: Connection, rx: mpsc::Receiver<WriteTask>, max_group_size: usize) {
+fn writer_loop(
+    conn: Connection,
+    rx: mpsc::Receiver<WriteTask>,
+    max_group_size: usize,
+    committed_journal: Arc<Mutex<CommittedJournalBuffer>>,
+) {
+    tx::set_journal_capture(true);
     while let Ok(first) = rx.recv() {
         let mut batch = Vec::with_capacity(max_group_size.min(16));
         batch.push(first);
@@ -240,6 +258,7 @@ fn writer_loop(conn: Connection, rx: mpsc::Receiver<WriteTask>, max_group_size: 
             }
         }
 
+        tx::clear_pending_journal();
         if conn.execute_batch("BEGIN IMMEDIATE;").is_err() {
             // Fatal storage error; drop batch so callers get channel-closed error.
             break;
@@ -254,6 +273,7 @@ fn writer_loop(conn: Connection, rx: mpsc::Receiver<WriteTask>, max_group_size: 
             for (idx, task) in batch.into_iter().enumerate() {
                 let sp = format!("sp_{idx}");
                 if conn.execute_batch(&format!("SAVEPOINT {sp};")).is_err() {
+                    tx::clear_pending_journal();
                     let _ = conn.execute_batch("ROLLBACK;");
                     return;
                 }
@@ -267,8 +287,30 @@ fn writer_loop(conn: Connection, rx: mpsc::Receiver<WriteTask>, max_group_size: 
         }
 
         if conn.execute_batch("COMMIT;").is_err() {
+            tx::clear_pending_journal();
             let _ = conn.execute_batch("ROLLBACK;");
             break;
+        }
+
+        // Publish committed journal events in memory before waking callers so
+        // `publish_new_journal_events` can skip a redundant SQLite SELECT.
+        let committed = tx::take_pending_journal();
+        if !committed.is_empty()
+            && let Ok(mut buf) = committed_journal.lock()
+        {
+            for ev in committed {
+                if buf.overflow.contains(&ev.actor_id) {
+                    continue;
+                }
+                let entry = buf.events.entry(ev.actor_id.clone()).or_default();
+                if entry.len() >= COMMITTED_JOURNAL_CAP {
+                    entry.clear();
+                    buf.events.remove(&ev.actor_id);
+                    buf.overflow.insert(ev.actor_id);
+                } else {
+                    entry.push(ev);
+                }
+            }
         }
 
         // Only deliver replies AFTER SQLite COMMIT + fsync completed.
@@ -284,6 +326,7 @@ fn run_isolated<T, F>(conn: &Connection, op: F) -> Result<T, KernelError>
 where
     F: FnOnce(&Connection) -> Result<T, KernelError>,
 {
+    let saved_len = tx::pending_journal_len();
     conn.execute_batch("SAVEPOINT op_iso;").map_err(db_err)?;
     match op(conn) {
         Ok(val) => {
@@ -292,6 +335,7 @@ where
             Ok(val)
         }
         Err(err) => {
+            tx::truncate_pending_journal(saved_len);
             let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT op_iso; RELEASE SAVEPOINT op_iso;");
             Err(err)
         }
@@ -611,6 +655,15 @@ impl KernelStorage for SqliteStorage {
         self.exec_write(move |c| {
             run_isolated(c, |c| tx::set_grant_policies(c, &aid, policies, now_ms))
         })
+    }
+
+    fn drain_committed_journal(&self, actor_id: &str) -> Option<Vec<JournalEvent>> {
+        let mut buf = self.committed_journal.lock().ok()?;
+        if buf.overflow.remove(actor_id) {
+            buf.events.remove(actor_id);
+            return None;
+        }
+        Some(buf.events.remove(actor_id).unwrap_or_default())
     }
 
     fn read_journal(

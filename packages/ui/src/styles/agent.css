@@ -52,8 +52,9 @@
   .duya-tool-group > summary { color: var(--duya-text-secondary); }
   .duya-tool-group > summary > span { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .duya-tool-group > summary > .duya-icon { flex: none; }
-  .duya-tool-group > summary > .duya-icon:last-child { margin-inline-start: auto; transition: transform .15s ease; }
-  .duya-tool-group[open] > summary > .duya-icon:last-child { transform: rotate(180deg); }
+  .duya-tool-group > summary > .duya-tool-group-chevron { transition: transform .15s ease; }
+  .duya-tool-group > summary > .duya-tool-group-chevron:last-child { margin-inline-start: auto; }
+  .duya-tool-group[open] > summary > .duya-tool-group-chevron { transform: rotate(180deg); }
   .duya-tool-group-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding-inline-start: var(--duya-space-2); border-inline-start: 1px solid var(--duya-border-subtle); }
   .duya-tool-group-body > * { min-inline-size: 0; }
 
@@ -161,6 +162,18 @@
 
 /* Reading typography for assistant and user markdown. */
 @layer duya.primitives {
+  .duya-image-context-menu {
+    position: fixed; z-index: 10000; display: grid; min-inline-size: 156px;
+    padding: 5px; border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-item); background: var(--duya-bg-surface);
+    color: var(--duya-text-primary); box-shadow: 0 8px 24px rgb(0 0 0 / .2);
+  }
+  .duya-image-context-menu button {
+    min-block-size: 34px; padding-inline: 10px; border: 0; border-radius: var(--duya-radius-control);
+    background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  }
+  .duya-image-context-menu button:hover, .duya-image-context-menu button:focus-visible { background: var(--duya-bg-selected); outline: none; }
+
   .duya-markdown { font-size: var(--duya-type-body-size); line-height: var(--duya-type-body-leading); }
   .duya-markdown :where(h1, h2, h3, h4, h5, h6) { margin-block: 1.2em .5em; line-height: 1.35; font-weight: var(--duya-weight-heading); }
   .duya-markdown :where(h1) { font-size: 1.35em; }

@@ -156,12 +156,19 @@ async fn provider_list_observe_session_safety_and_fence_end_to_end() {
                 fence: ExecutionFence {
                     session_id: "missing".into(),
                     expected_control_gen: 1,
+                    expected_display_gen: None,
+                    source_frame_captured_at_us: None,
+                    model_dispatched_at_us: None,
                     deadline_ms: None,
                     advisory_goal_version: None,
                 },
                 action: SemanticOp::Click,
                 target_element_id: Some("btn_ok".into()),
                 target_point: None,
+                drag_end_point: None,
+                motion: None,
+                button: None,
+                display_id: None,
                 text: None,
                 keys: None,
                 scroll_delta: None,
@@ -226,12 +233,19 @@ async fn provider_list_observe_session_safety_and_fence_end_to_end() {
                 fence: ExecutionFence {
                     session_id: lease.session_id.clone(),
                     expected_control_gen: lease.control_gen,
+                    expected_display_gen: None,
+                    source_frame_captured_at_us: None,
+                    model_dispatched_at_us: None,
                     deadline_ms: None,
                     advisory_goal_version: Some(1),
                 },
                 action: SemanticOp::Click,
                 target_element_id: Some("btn_ok".into()),
                 target_point: None,
+                drag_end_point: None,
+                motion: None,
+                button: None,
+                display_id: None,
                 text: None,
                 keys: None,
                 scroll_delta: None,
@@ -265,12 +279,19 @@ async fn provider_list_observe_session_safety_and_fence_end_to_end() {
                 fence: ExecutionFence {
                     session_id: lease.session_id.clone(),
                     expected_control_gen: lease.control_gen,
+                    expected_display_gen: None,
+                    source_frame_captured_at_us: None,
+                    model_dispatched_at_us: None,
                     deadline_ms: None,
                     advisory_goal_version: Some(2),
                 },
                 action: SemanticOp::TypeText,
                 target_element_id: Some("txt_password".into()),
                 target_point: None,
+                drag_end_point: None,
+                motion: None,
+                button: None,
+                display_id: None,
                 text: Some("secret".into()),
                 keys: None,
                 scroll_delta: None,
@@ -309,6 +330,9 @@ async fn provider_list_observe_session_safety_and_fence_end_to_end() {
                 color_hex: None,
                 ttl_ms: None,
                 detail: None,
+                virtual_cursor: None,
+                annotations: None,
+                capture_excluded: None,
             },
             "stream": false
         }),
@@ -331,6 +355,9 @@ async fn provider_list_observe_session_safety_and_fence_end_to_end() {
                 fence: ExecutionFence {
                     session_id: lease.session_id.clone(),
                     expected_control_gen: lease.control_gen,
+                    expected_display_gen: None,
+                    source_frame_captured_at_us: None,
+                    model_dispatched_at_us: None,
                     deadline_ms: None,
                     advisory_goal_version: Some(3),
                 },
@@ -453,6 +480,8 @@ async fn data_channel_auth_frame_delta_bundle_and_preempt_latency() {
             max_edge_px: Some(512),
             encodings: None,
             display_id: None,
+            stitch_monitors: None,
+            include_ui_tree_diff: None,
         })
         .unwrap();
         bad_dc
@@ -511,6 +540,8 @@ async fn data_channel_auth_frame_delta_bundle_and_preempt_latency() {
         max_edge_px: Some(512),
         encodings: None,
         display_id: None,
+        stitch_monitors: None,
+        include_ui_tree_diff: None,
     })
     .unwrap();
     dc.write_all(format!("{hs}\n").as_bytes()).await.unwrap();
@@ -579,6 +610,8 @@ async fn data_channel_auth_frame_delta_bundle_and_preempt_latency() {
             max_edge_px: Some(1024),
             encodings: Some(vec![offered]),
             display_id: fd.geometry.as_ref().map(|g| g.display_id.clone()),
+            stitch_monitors: None,
+            include_ui_tree_diff: None,
         };
         selected
             .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
@@ -673,12 +706,19 @@ async fn failure_after_input_surfaces_as_effect_unknown() {
                 fence: ExecutionFence {
                     session_id: lease.session_id,
                     expected_control_gen: lease.control_gen,
+                    expected_display_gen: None,
+                    source_frame_captured_at_us: None,
+                    model_dispatched_at_us: None,
                     deadline_ms: None,
                     advisory_goal_version: None,
                 },
                 action: SemanticOp::Click,
                 target_element_id: Some("btn_ok".into()),
                 target_point: None,
+                drag_end_point: None,
+                motion: None,
+                button: None,
+                display_id: None,
                 text: None,
                 keys: None,
                 scroll_delta: None,
@@ -952,5 +992,798 @@ async fn trajectory_rejects_unbound_sensitive_and_changed_click_targets() {
     };
     assert_eq!(error.code, KernelErrorCode::EffectUnknown);
     assert_eq!(backend.emitted_inputs().len(), 1);
+    shutdown.cancel();
+}
+
+async fn start_dual_server(
+    backend: Arc<MockBackend>,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Arc<GuardState>,
+    Arc<ProviderServer>,
+    CancellationToken,
+) {
+    let dir = tempdir().unwrap();
+    let rpc_sock = dir.path().join("rpc.sock");
+    let data_sock = dir.path().join("perception.sock");
+
+    let transport = ProviderTransport::bind(&rpc_sock).unwrap();
+    let data_transport = DataChannelTransport::bind(&data_sock).unwrap();
+    let guard = Arc::new(GuardState::new());
+    let sessions = Arc::new(SessionManager::with_perception_socket(
+        Arc::clone(&guard),
+        Some(data_sock.to_string_lossy().into_owned()),
+    ));
+    let frame_ring = Arc::new(tokio::sync::Mutex::new(FrameRing::new()));
+    let cursor_history = Arc::new(tokio::sync::Mutex::new(CursorHistoryRing::new()));
+    let stitch_layout = Arc::new(tokio::sync::Mutex::new(None));
+
+    let server = Arc::new(
+        ProviderServer::with_shared(
+            backend.clone(),
+            Arc::clone(&guard),
+            Arc::clone(&sessions),
+            Arc::clone(&frame_ring),
+            Arc::clone(&cursor_history),
+        )
+        .with_stitch_layout(Arc::clone(&stitch_layout)),
+    );
+    let data_server = Arc::new(
+        DataChannelServer::new(
+            backend,
+            Arc::clone(&guard),
+            Arc::clone(&sessions),
+            frame_ring,
+            cursor_history,
+        )
+        .with_stitch_layout(stitch_layout),
+    );
+
+    let shutdown = CancellationToken::new();
+    let sd1 = shutdown.clone();
+    let srv_clone = Arc::clone(&server);
+    tokio::spawn(async move {
+        let _t = transport;
+        loop {
+            tokio::select! {
+                _ = sd1.cancelled() => break,
+                res = _t.accept() => {
+                    if let Ok(s) = res {
+                        let srv = Arc::clone(&srv_clone);
+                        let c = sd1.clone();
+                        tokio::spawn(async move { srv.serve_stream(s, c).await; });
+                    }
+                }
+            }
+        }
+    });
+    let sd2 = shutdown.clone();
+    tokio::spawn(async move {
+        let _dt = data_transport;
+        loop {
+            tokio::select! {
+                _ = sd2.cancelled() => break,
+                res = _dt.accept() => {
+                    if let Ok(s) = res {
+                        let srv = Arc::clone(&data_server);
+                        let c = sd2.clone();
+                        tokio::spawn(async move { srv.serve_stream(s, c).await; });
+                    }
+                }
+            }
+        }
+    });
+
+    (dir, rpc_sock, data_sock, guard, server, shutdown)
+}
+
+#[tokio::test]
+async fn multi_monitor_stitch_switch_and_stale_display_fence() {
+    use duya_desktop_provider::protocol::{
+        DisplayInfo, DisplaySwitchResult, StitchedDisplayRole,
+    };
+
+    let backend = Arc::new(MockBackend::new(MockFaultMode::None));
+    backend.set_displays(vec![
+        DisplayInfo {
+            display_id: "disp-primary".into(),
+            origin_logical_xy: [0, 0],
+            logical_size: [1920, 1080],
+            physical_size: [1920, 1080],
+            scale_factor: 1.0,
+            primary: true,
+        },
+        DisplayInfo {
+            display_id: "disp-secondary".into(),
+            origin_logical_xy: [1920, 0],
+            logical_size: [1280, 720],
+            physical_size: [1280, 720],
+            scale_factor: 1.0,
+            primary: false,
+        },
+    ]);
+
+    let (_dir, rpc_sock, data_sock, _guard, _server, shutdown) =
+        start_dual_server(backend.clone()).await;
+    let mut rpc = UnixStream::connect(&rpc_sock).await.unwrap();
+
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(acq_res),
+        ..
+    } = send_call(
+        &mut rpc,
+        "acq",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_stitch",
+            "resource": "/ext/desktop/session",
+            "action": "acquire",
+            "args": { "scope": { "allow_unverified_targets": true } }
+        }),
+    )
+    .await
+    else {
+        panic!("acquire failed");
+    };
+    let lease: SessionLeaseView = serde_json::from_value(acq_res["output"].clone()).unwrap();
+
+    let mut dc = UnixStream::connect(&data_sock).await.unwrap();
+    let hs = serde_json::to_string(&DataChannelClientMessage::Handshake {
+        session_id: lease.session_id.clone(),
+        stream_token: lease.stream_token.clone(),
+        max_fps: Some(25.0),
+        diff_threshold: Some(0.0),
+        max_edge_px: Some(512),
+        encodings: None,
+        display_id: None,
+        stitch_monitors: Some(true),
+        include_ui_tree_diff: None,
+    })
+    .unwrap();
+    dc.write_all(format!("{hs}\n").as_bytes()).await.unwrap();
+
+    let mut dc_reader = BufReader::new(dc);
+    let mut line = String::new();
+    dc_reader.read_line(&mut line).await.unwrap();
+    let ready: DataChannelServerMessage = serde_json::from_str(&line).unwrap();
+    assert!(matches!(ready, DataChannelServerMessage::Ready { .. }));
+
+    line.clear();
+    dc_reader.read_line(&mut line).await.unwrap();
+    let DataChannelServerMessage::FrameDelta(fd) = serde_json::from_str(&line).unwrap() else {
+        panic!("expected stitched FrameDelta");
+    };
+    let layout = fd.stitch_layout.expect("expected stitch_layout");
+    assert_eq!(layout.regions.len(), 2);
+    assert_eq!(fd.display_gen, Some(lease.display_gen));
+    let thumb = layout
+        .regions
+        .iter()
+        .find(|r| r.role == StitchedDisplayRole::Thumbnail)
+        .expect("expected secondary thumbnail");
+    let thumb_cx = thumb.canvas_rect[0] + thumb.canvas_rect[2] / 2;
+    let thumb_cy = thumb.canvas_rect[1] + thumb.canvas_rect[3] / 2;
+
+    // Click secondary thumbnail via /ext/desktop/display:switch.
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(sw_res),
+        ..
+    } = send_call(
+        &mut rpc,
+        "sw1",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_stitch",
+            "resource": "/ext/desktop/display",
+            "action": "switch",
+            "args": {
+                "session_id": lease.session_id,
+                "stitched_point": [thumb_cx, thumb_cy]
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("display switch failed");
+    };
+    let sw: DisplaySwitchResult = serde_json::from_value(sw_res["output"].clone()).unwrap();
+    assert_eq!(sw.active_display_id, "disp-secondary");
+    assert_eq!(sw.display_gen, lease.display_gen + 1);
+
+    // Stale expected_display_gen must be rejected with StaleDisplayFence and 0 inputs.
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(stale_res),
+        ..
+    } = send_call(
+        &mut rpc,
+        "stale",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_stitch",
+            "resource": "/ext/desktop/semantic",
+            "action": "execute",
+            "args": {
+                "fence": {
+                    "session_id": lease.session_id,
+                    "expected_control_gen": lease.control_gen,
+                    "expected_display_gen": lease.display_gen
+                },
+                "action": "click",
+                "target_point": [120, 120]
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("expected MotorExecutionResult for stale display fence");
+    };
+    let motor: MotorExecutionResult = serde_json::from_value(stale_res["output"].clone()).unwrap();
+    assert_eq!(motor.outcome, MotorOutcome::StaleDisplayFence);
+    assert_eq!(motor.committed_input_count, 0);
+    assert!(backend.emitted_inputs().is_empty());
+
+    shutdown.cancel();
+}
+
+#[tokio::test]
+async fn data_channel_pushes_incremental_ui_tree_delta() {
+    let backend = Arc::new(MockBackend::new(MockFaultMode::None));
+    let (_dir, rpc_sock, data_sock, _guard, _server, shutdown) =
+        start_dual_server(backend.clone()).await;
+    let mut rpc = UnixStream::connect(&rpc_sock).await.unwrap();
+
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(acq_res),
+        ..
+    } = send_call(
+        &mut rpc,
+        "acq",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_ax",
+            "resource": "/ext/desktop/session",
+            "action": "acquire",
+            "args": { "scope": {} }
+        }),
+    )
+    .await
+    else {
+        panic!("acquire failed");
+    };
+    let lease: SessionLeaseView = serde_json::from_value(acq_res["output"].clone()).unwrap();
+
+    let mut dc = UnixStream::connect(&data_sock).await.unwrap();
+    let hs = serde_json::to_string(&DataChannelClientMessage::Handshake {
+        session_id: lease.session_id.clone(),
+        stream_token: lease.stream_token.clone(),
+        max_fps: Some(20.0),
+        diff_threshold: Some(0.05),
+        max_edge_px: Some(256),
+        encodings: None,
+        display_id: None,
+        stitch_monitors: None,
+        include_ui_tree_diff: Some(true),
+    })
+    .unwrap();
+    dc.write_all(format!("{hs}\n").as_bytes()).await.unwrap();
+
+    let mut dc_reader = BufReader::new(dc);
+    let mut line = String::new();
+    dc_reader.read_line(&mut line).await.unwrap();
+    assert!(matches!(
+        serde_json::from_str::<DataChannelServerMessage>(&line).unwrap(),
+        DataChannelServerMessage::Ready { .. }
+    ));
+
+    // Read initial FrameDelta so baseline UI snapshot is recorded.
+    line.clear();
+    dc_reader.read_line(&mut line).await.unwrap();
+    assert!(matches!(
+        serde_json::from_str::<DataChannelServerMessage>(&line).unwrap(),
+        DataChannelServerMessage::FrameDelta(_)
+    ));
+
+    // Mutate mock UI tree and expect incremental UiTreeDelta.
+    backend.set_element_state("btn_ok", "focused", true);
+
+    let diff = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            line.clear();
+            dc_reader.read_line(&mut line).await.unwrap();
+            let msg: DataChannelServerMessage = serde_json::from_str(&line).unwrap();
+            if let DataChannelServerMessage::UiTreeDelta(diff) = msg {
+                break diff;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for UiTreeDelta");
+
+    assert_eq!(diff.base_ui_epoch, 1);
+    assert_eq!(diff.ui_epoch, 2);
+    assert!(diff.updated.iter().any(|n| n.element_id == "btn_ok"));
+
+    shutdown.cancel();
+}
+
+#[tokio::test]
+async fn smooth_move_drag_and_12_stage_telemetry() {
+    use duya_desktop_provider::backend::InputOp;
+    use duya_desktop_provider::protocol::{PointerCurveKind, PointerMotionProfile};
+
+    let (_dir, sock, backend, server, shutdown) = start_mock_server(MockFaultMode::None).await;
+    let mut client = UnixStream::connect(&sock).await.unwrap();
+
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(acq_res),
+        ..
+    } = send_call(
+        &mut client,
+        "acq",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_motion",
+            "resource": "/ext/desktop/session",
+            "action": "acquire",
+            "args": {
+                "scope": {
+                    "allowed_app_ids": ["org.example.MockApp"],
+                    "allowed_regions": [{ "x": 0, "y": 0, "w": 1000, "h": 800 }],
+                    "allow_unverified_targets": true
+                }
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("acquire failed");
+    };
+    let lease: SessionLeaseView = serde_json::from_value(acq_res["output"].clone()).unwrap();
+
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as u64;
+    let profile = PointerMotionProfile {
+        curve: PointerCurveKind::MinimumJerk,
+        duration_ms: 40,
+        sample_hz: 120,
+        settle_dwell_ms: 0,
+        ..Default::default()
+    };
+
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(mv_res),
+        ..
+    } = send_call(
+        &mut client,
+        "mv",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_motion",
+            "resource": "/ext/desktop/semantic",
+            "action": "execute",
+            "args": {
+                "fence": {
+                    "session_id": lease.session_id,
+                    "expected_control_gen": lease.control_gen,
+                    "source_frame_captured_at_us": now_us.saturating_sub(20_000),
+                    "model_dispatched_at_us": now_us.saturating_sub(5_000)
+                },
+                "action": "move_pointer",
+                "target_point": [420, 310],
+                "motion": profile
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("move_pointer failed");
+    };
+    let m1: MotorExecutionResult = serde_json::from_value(mv_res["output"].clone()).unwrap();
+    assert_eq!(m1.outcome, MotorOutcome::InputEmittedUnverified);
+    assert!(m1.committed_input_count >= 2);
+    let t1 = m1.telemetry.expect("expected 12-stage telemetry on move");
+    assert!(t1.source_frame_captured_at_us.is_some());
+    assert!(t1.capture_to_invoke_us.is_some());
+    assert!(t1.model_to_invoke_us.is_some());
+    assert!(t1.total_us > 0);
+
+    // Drag with MouseDown -> interpolated moves -> MouseUp.
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(dr_res),
+        ..
+    } = send_call(
+        &mut client,
+        "drag",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_motion",
+            "resource": "/ext/desktop/semantic",
+            "action": "execute",
+            "args": {
+                "fence": {
+                    "session_id": lease.session_id,
+                    "expected_control_gen": lease.control_gen
+                },
+                "action": "drag",
+                "target_point": [120, 120],
+                "drag_end_point": [300, 260],
+                "motion": profile
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("drag failed");
+    };
+    let m2: MotorExecutionResult = serde_json::from_value(dr_res["output"].clone()).unwrap();
+    assert_eq!(m2.outcome, MotorOutcome::InputEmittedUnverified);
+    assert!(m2.telemetry.is_some());
+
+    let ops = backend.emitted_inputs();
+    assert!(ops.iter().any(|op| matches!(op, InputOp::MouseDown { .. })));
+    assert!(matches!(ops.last(), Some(InputOp::MouseUp { .. })));
+    assert!(server.telemetry_summary().await.samples >= 2);
+
+    shutdown.cancel();
+}
+
+#[tokio::test]
+async fn stream_send_lifecycle_and_preemption_pushes_action_nack() {
+    use duya_desktop_provider::protocol::{OverlayShapeKind, StreamPhase};
+
+    let backend = Arc::new(MockBackend::new(MockFaultMode::None));
+    let (_dir, rpc_sock, data_sock, guard, _server, shutdown) =
+        start_dual_server(backend.clone()).await;
+    let mut rpc = UnixStream::connect(&rpc_sock).await.unwrap();
+
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(acq_res),
+        ..
+    } = send_call(
+        &mut rpc,
+        "acq",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_stream",
+            "resource": "/ext/desktop/session",
+            "action": "acquire",
+            "args": {
+                "scope": {
+                    "allowed_app_ids": ["org.example.MockApp"],
+                    "allowed_regions": [{ "x": 0, "y": 0, "w": 800, "h": 600 }],
+                    "allow_unverified_targets": true
+                }
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("acquire failed");
+    };
+    let lease: SessionLeaseView = serde_json::from_value(acq_res["output"].clone()).unwrap();
+
+    // Connect DC to observe ActionNackEvent.
+    let mut dc = UnixStream::connect(&data_sock).await.unwrap();
+    let hs = serde_json::to_string(&DataChannelClientMessage::Handshake {
+        session_id: lease.session_id.clone(),
+        stream_token: lease.stream_token.clone(),
+        max_fps: Some(5.0),
+        diff_threshold: Some(0.5),
+        max_edge_px: Some(256),
+        encodings: None,
+        display_id: None,
+        stitch_monitors: None,
+        include_ui_tree_diff: None,
+    })
+    .unwrap();
+    dc.write_all(format!("{hs}\n").as_bytes()).await.unwrap();
+    let mut dc_reader = BufReader::new(dc);
+    let mut line = String::new();
+    dc_reader.read_line(&mut line).await.unwrap();
+    assert!(matches!(
+        serde_json::from_str::<DataChannelServerMessage>(&line).unwrap(),
+        DataChannelServerMessage::Ready { .. }
+    ));
+    // Consume initial t=0 FrameDelta so the immediate first tick cannot race preemption.
+    line.clear();
+    dc_reader.read_line(&mut line).await.unwrap();
+    assert!(matches!(
+        serde_json::from_str::<DataChannelServerMessage>(&line).unwrap(),
+        DataChannelServerMessage::FrameDelta(_)
+    ));
+
+    // 1. Happy path begin -> delta -> ready.
+    let overlay_op = json!({
+        "annotation_id": "ann_s1",
+        "phase": StreamPhase::Begin,
+        "shape": OverlayShapeKind::Ring,
+        "points": [[120, 120]],
+        "dismissible": true
+    });
+    for (id, seq, phase, delta_xy, text_chunk) in [
+        ("s1", 1, "begin", None, None),
+        ("s2", 2, "delta", Some([10, 5]), Some("hi")),
+        ("s3", 3, "ready", None, None),
+    ] {
+        let WireFrame::Reply {
+            ok: true,
+            result: Some(res),
+            ..
+        } = send_call(
+            &mut rpc,
+            id,
+            "provider.invoke",
+            json!({
+                "actor_id": "actor_stream",
+                "resource": "/ext/desktop/stream",
+                "action": "send",
+                "args": {
+                    "fence": {
+                        "session_id": lease.session_id,
+                        "expected_control_gen": lease.control_gen
+                    },
+                    "stream_id": "stream_ok",
+                    "seq": seq,
+                    "phase": phase,
+                    "op": "move_pointer",
+                    "target_point": [120, 120],
+                    "delta_xy": delta_xy,
+                    "text_chunk": text_chunk,
+                    "overlay": if seq == 1 { Some(&overlay_op) } else { None }
+                }
+            }),
+        )
+        .await
+        else {
+            panic!("stream step {id} failed");
+        };
+        let m: MotorExecutionResult = serde_json::from_value(res["output"].clone()).unwrap();
+        assert_eq!(m.outcome, MotorOutcome::InputEmittedUnverified);
+    }
+    assert_eq!(backend.annotations().len(), 1);
+    assert_eq!(backend.emitted_inputs().len(), 3); // relative move + text chunk + final target move
+
+    // 2. Begin another stream, then preempt mid-stream -> ActionNacked + ActionNackEvent on DC.
+    let WireFrame::Reply { ok: true, .. } = send_call(
+        &mut rpc,
+        "b2",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_stream",
+            "resource": "/ext/desktop/stream",
+            "action": "send",
+            "args": {
+                "fence": {
+                    "session_id": lease.session_id,
+                    "expected_control_gen": lease.control_gen
+                },
+                "stream_id": "stream_victim",
+                "seq": 1,
+                "phase": "begin",
+                "op": "move_pointer",
+                "target_point": [150, 150]
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("begin victim stream failed");
+    };
+
+    guard.trigger_preempt_with_reason(PreemptionReason::KeyboardInput);
+
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(nack_res),
+        ..
+    } = send_call(
+        &mut rpc,
+        "d2",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_stream",
+            "resource": "/ext/desktop/stream",
+            "action": "send",
+            "args": {
+                "fence": {
+                    "session_id": lease.session_id,
+                    "expected_control_gen": lease.control_gen
+                },
+                "stream_id": "stream_victim",
+                "seq": 2,
+                "phase": "delta",
+                "delta_xy": [20, 0]
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("expected ActionNacked response");
+    };
+    let nacked: MotorExecutionResult = serde_json::from_value(nack_res["output"].clone()).unwrap();
+    assert_eq!(nacked.outcome, MotorOutcome::ActionNacked);
+    assert_eq!(nacked.committed_input_count, 0);
+
+    let nack_ev = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        let mut seen = Vec::new();
+        loop {
+            line.clear();
+            let n = dc_reader.read_line(&mut line).await.unwrap();
+            if n == 0 {
+                panic!("data channel closed before ActionNack; seen={seen:?}");
+            }
+            let msg: DataChannelServerMessage = serde_json::from_str(&line).unwrap();
+            if let DataChannelServerMessage::ActionNack(ev) = msg {
+                break ev;
+            }
+            seen.push(msg);
+        }
+    })
+    .await
+    .expect("timed out waiting for ActionNackEvent");
+    assert!(
+        nack_ev
+            .discarded_stream_ids
+            .iter()
+            .any(|id| id == "stream_victim")
+    );
+
+    shutdown.cancel();
+}
+
+#[tokio::test]
+async fn hud_annotate_cursor_and_confirm_fail_closed_and_approved() {
+    use duya_desktop_provider::protocol::PhysicalConfirmResult;
+
+    let (_dir, sock, backend, _server, shutdown) = start_mock_server(MockFaultMode::None).await;
+    let mut client = UnixStream::connect(&sock).await.unwrap();
+
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(acq_res),
+        ..
+    } = send_call(
+        &mut client,
+        "acq",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_hud",
+            "resource": "/ext/desktop/session",
+            "action": "acquire",
+            "args": { "scope": {} }
+        }),
+    )
+    .await
+    else {
+        panic!("acquire failed");
+    };
+    let lease: SessionLeaseView = serde_json::from_value(acq_res["output"].clone()).unwrap();
+
+    // annotate
+    let WireFrame::Reply { ok: true, .. } = send_call(
+        &mut client,
+        "ann",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_hud",
+            "resource": "/ext/desktop/hud",
+            "action": "annotate",
+            "args": {
+                "session_id": lease.session_id,
+                "annotation": {
+                    "annotation_id": "a1",
+                    "phase": "ready",
+                    "shape": "rect",
+                    "bbox": [10, 20, 100, 50],
+                    "label": "Target",
+                    "dismissible": true
+                }
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("hud.annotate failed");
+    };
+    assert_eq!(backend.annotations().len(), 1);
+
+    // cursor
+    let WireFrame::Reply { ok: true, .. } = send_call(
+        &mut client,
+        "cur",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_hud",
+            "resource": "/ext/desktop/hud",
+            "action": "cursor",
+            "args": {
+                "session_id": lease.session_id,
+                "state": "thinking",
+                "x": 200.0,
+                "y": 150.0,
+                "trail": [[180.0, 140.0]],
+                "visible": true
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("hud.cursor failed");
+    };
+    assert_eq!(backend.virtual_cursors().len(), 1);
+
+    // confirm (default fail-closed)
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(c1_res),
+        ..
+    } = send_call(
+        &mut client,
+        "c1",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_hud",
+            "resource": "/ext/desktop/hud",
+            "action": "confirm",
+            "args": {
+                "session_id": lease.session_id,
+                "confirm_id": "cfm_1",
+                "title": "Submit?",
+                "summary": "Send form"
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("hud.confirm fail-closed call failed");
+    };
+    let c1: PhysicalConfirmResult = serde_json::from_value(c1_res["output"].clone()).unwrap();
+    assert!(!c1.approved);
+    assert!(!c1.physical_click_verified);
+    assert!(c1.nonce.is_none());
+
+    // confirm (approved with physical verification)
+    backend.set_confirm_result(true, true);
+    let WireFrame::Reply {
+        ok: true,
+        result: Some(c2_res),
+        ..
+    } = send_call(
+        &mut client,
+        "c2",
+        "provider.invoke",
+        json!({
+            "actor_id": "actor_hud",
+            "resource": "/ext/desktop/hud",
+            "action": "confirm",
+            "args": {
+                "session_id": lease.session_id,
+                "confirm_id": "cfm_2",
+                "title": "Submit?",
+                "summary": "Send form"
+            }
+        }),
+    )
+    .await
+    else {
+        panic!("hud.confirm approved call failed");
+    };
+    let c2: PhysicalConfirmResult = serde_json::from_value(c2_res["output"].clone()).unwrap();
+    assert!(c2.approved);
+    assert!(c2.physical_click_verified);
+    assert!(c2.nonce.is_some());
+
     shutdown.cancel();
 }

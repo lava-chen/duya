@@ -6,6 +6,8 @@ pub mod evdev_guard;
 pub mod overlay_dbus;
 pub mod pipewire_capture;
 pub mod portal;
+pub mod atspi;
+pub mod x11_backend;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,11 +17,19 @@ use tokio::sync::Mutex;
 use tracing::warn;
 
 use crate::backend::{GuardState, InputOp, PlatformBackend, RawFrame, UiTreeSnapshot};
-use crate::protocol::{CoordinateSpaceKind, DisplayInfo, HudUpdateArgs, PlatformCapabilities};
+use crate::protocol::{
+    CoordinateSpaceKind, DisplayInfo, HudUpdateArgs, OverlayAnnotationOp, PhysicalConfirmRequest,
+    PhysicalConfirmResult, PlatformCapabilities, VirtualCursorArgs,
+};
 
+use self::atspi::AtspiReader;
 use self::eis_input::EisInputEmitter;
 use self::evdev_guard::spawn_evdev_guard;
-use self::overlay_dbus::{clear_overlay_dbus, spawn_dbus_preempt_listener, update_overlay_dbus};
+use self::overlay_dbus::{
+    clear_overlay_dbus, draw_annotation_dbus, request_physical_confirm_dbus,
+    set_capture_hidden_dbus, set_virtual_cursor_dbus, spawn_dbus_preempt_listener,
+    update_overlay_dbus,
+};
 use self::pipewire_capture::{CaptureBackend, PipeWireCapture};
 use self::portal::{PortalSessionGuard, open_portal_session_guarded};
 
@@ -34,6 +44,8 @@ pub struct GnomeWaylandBackend {
     runtime: Mutex<Option<ActiveWaylandRuntime>>,
     guard: Mutex<Option<Arc<GuardState>>>,
     evdev_available: Arc<AtomicBool>,
+    atspi: Arc<AtspiReader>,
+    atspi_available: Arc<AtomicBool>,
 }
 
 impl Default for GnomeWaylandBackend {
@@ -48,7 +60,14 @@ impl GnomeWaylandBackend {
             runtime: Mutex::new(None),
             guard: Mutex::new(None),
             evdev_available: Arc::new(AtomicBool::new(false)),
+            atspi: Arc::new(AtspiReader::new()),
+            atspi_available: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    async fn refresh_atspi_availability(&self) {
+        let available = AtspiReader::is_available().await;
+        self.atspi_available.store(available, Ordering::Release);
     }
 
     async fn ensure_runtime(&self) -> anyhow::Result<()> {
@@ -113,6 +132,7 @@ impl GnomeWaylandBackend {
             eis,
             display,
         });
+        self.refresh_atspi_availability().await;
         Ok(())
     }
 }
@@ -126,8 +146,7 @@ impl PlatformBackend for GnomeWaylandBackend {
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {
             can_capture_screen: CaptureBackend::configured().is_ok(),
-            // AT-SPI2 tree optimization is Phase 5.
-            can_read_ui_tree: false,
+            can_read_ui_tree: self.atspi_available.load(Ordering::Acquire),
             can_read_global_cursor: false,
             can_monitor_physical_input: self.evdev_available.load(Ordering::Relaxed),
             can_position_overlay: true,
@@ -179,9 +198,19 @@ impl PlatformBackend for GnomeWaylandBackend {
             .cursor_for(frame)
     }
 
-    async fn inspect_ui_tree(&self, _max_nodes: usize) -> anyhow::Result<UiTreeSnapshot> {
-        // Phase 2 relies on continuous vision; Phase 5 integrates AT-SPI2 structural tree.
-        Ok(UiTreeSnapshot::default())
+    async fn inspect_ui_tree(&self, max_nodes: usize) -> anyhow::Result<UiTreeSnapshot> {
+        match self.atspi.inspect(max_nodes).await {
+            Ok(snapshot) => {
+                if !snapshot.elements.is_empty() || snapshot.active_app_id.is_some() {
+                    self.atspi_available.store(true, Ordering::Release);
+                }
+                Ok(snapshot)
+            }
+            Err(e) => {
+                warn!(error = %e, "AT-SPI2 inspection failed; returning empty UI tree snapshot");
+                Ok(UiTreeSnapshot::default())
+            }
+        }
     }
 
     async fn emit_input(
@@ -221,6 +250,13 @@ impl PlatformBackend for GnomeWaylandBackend {
         }
         spawn_evdev_guard(Arc::clone(&state), Arc::clone(&self.evdev_available));
         spawn_dbus_preempt_listener(state);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let flag = Arc::clone(&self.atspi_available);
+            handle.spawn(async move {
+                let available = AtspiReader::is_available().await;
+                flag.store(available, Ordering::Release);
+            });
+        }
         Ok(())
     }
 
@@ -234,5 +270,48 @@ impl PlatformBackend for GnomeWaylandBackend {
     async fn clear_overlay(&self) -> anyhow::Result<()> {
         let _ = clear_overlay_dbus().await;
         Ok(())
+    }
+
+    async fn set_overlay_capture_excluded(&self, excluded: bool) -> anyhow::Result<()> {
+        if let Err(e) = set_capture_hidden_dbus(excluded).await {
+            warn!(error = %e, excluded, "GNOME overlay SetCaptureHidden D-Bus call failed");
+        }
+        Ok(())
+    }
+
+    async fn update_virtual_cursor(&self, cmd: VirtualCursorArgs) -> anyhow::Result<()> {
+        if let Err(e) = set_virtual_cursor_dbus(&cmd).await {
+            warn!(error = %e, "GNOME overlay SetVirtualCursor D-Bus call failed");
+        }
+        Ok(())
+    }
+
+    async fn push_overlay_annotation(
+        &self,
+        _session_id: &str,
+        op: OverlayAnnotationOp,
+    ) -> anyhow::Result<()> {
+        if let Err(e) = draw_annotation_dbus(&op).await {
+            warn!(error = %e, annotation_id = %op.annotation_id, "GNOME overlay DrawAnnotation D-Bus call failed");
+        }
+        Ok(())
+    }
+
+    async fn request_physical_confirm(
+        &self,
+        req: PhysicalConfirmRequest,
+    ) -> anyhow::Result<PhysicalConfirmResult> {
+        match request_physical_confirm_dbus(&req).await {
+            Ok(res) => Ok(res),
+            Err(e) => {
+                warn!(error = %e, confirm_id = %req.confirm_id, "GNOME overlay physical confirm failed closed");
+                Ok(PhysicalConfirmResult {
+                    confirm_id: req.confirm_id,
+                    approved: false,
+                    physical_click_verified: false,
+                    nonce: None,
+                })
+            }
+        }
     }
 }

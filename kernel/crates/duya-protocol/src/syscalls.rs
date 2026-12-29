@@ -30,6 +30,8 @@ pub struct HelloRequest {
     pub actor_id: ActorId,
     pub lease_token: String,
     pub protocol_version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_features: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -42,6 +44,11 @@ pub struct HelloReply {
     #[ts(type = "number")]
     pub heartbeat_interval_ms: i64,
     pub server_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protocol_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub negotiated_features: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -584,6 +591,12 @@ pub struct KernelHealthReply {
     pub mounted_providers: u64,
     #[ts(type = "number")]
     pub uptime_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sandbox_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sandbox_backend: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]

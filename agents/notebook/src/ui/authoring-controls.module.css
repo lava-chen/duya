@@ -41,13 +41,101 @@
   .formatBar button { min-inline-size: 27px; padding: 4px; font-weight: 600; }
   .formatSep { inline-size: 1px; block-size: 16px; margin-inline: 2px; background: var(--duya-border-subtle); }
   .formatBar .formatAiBtn { padding: 4px 7px; font-size: var(--duya-type-meta-size); font-weight: 500; color: var(--duya-accent); }
+
+  /* Vertical selection popover menu with formatting row, skills, and Edit with AI */
+  .selectionPopover {
+    display: flex;
+    flex-direction: column;
+    inline-size: min(216px, calc(100vw - 24px));
+    padding: 6px;
+    border-radius: 12px;
+    gap: 2px;
+  }
+  .popoverFormatRow {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+    padding: 2px;
+  }
+  .popoverFormatRow button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 28px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: var(--duya-radius-control);
+    color: var(--duya-text-primary);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .popoverFormatRow button:is(:hover, :focus-visible):not(:disabled) {
+    background: var(--duya-bg-selected);
+  }
+  .popoverFormatRow button:disabled {
+    color: var(--duya-text-secondary);
+    opacity: 0.45;
+    cursor: default;
+  }
+  .popoverDivider {
+    block-size: 1px;
+    margin-block: 4px;
+    margin-inline: 2px;
+    background: var(--duya-border-subtle);
+  }
+  .popoverLabel {
+    padding: 3px 8px 2px;
+    font-size: 11.5px;
+    color: var(--duya-text-secondary);
+  }
+  .popoverSkills {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .popoverAction {
+    inline-size: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+    color: var(--duya-text-primary);
+    font: inherit;
+    font-size: 13.5px;
+    line-height: 1.35;
+    text-align: start;
+    cursor: pointer;
+  }
+  .popoverAction:is(:hover, :focus-visible) {
+    background: var(--duya-bg-selected);
+  }
+  .popoverAiTrigger {
+    font-weight: 500;
+  }
+  .popoverAiIcon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--duya-text-primary);
+    flex: none;
+  }
 }
 
 /* CodeMirror injects an unlayered base theme; only override its chrome here. */
 .authoring :global(.cm-gutters) { background: transparent; border: 0; color: var(--duya-text-secondary); }
-.authoring :global(.cm-tooltip):is(.menu,.formatBar) {
+.authoring :global(.cm-tooltip):is(.menu,.formatBar,.selectionPopover) {
   background: var(--duya-bg-elevated); color: var(--duya-text-primary);
   border: 1px solid var(--duya-border-subtle);
+  border-radius: 12px;
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--duya-text-primary) 10%, transparent),
+              0 1px 3px color-mix(in srgb, var(--duya-text-primary) 6%, transparent);
+}
+.authoring :global(.cm-tooltip):is(.menu,.formatBar) {
   border-radius: var(--duya-radius-control); box-shadow: var(--duya-menu-shadow);
 }
 

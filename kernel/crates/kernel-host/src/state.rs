@@ -10,8 +10,10 @@ use tokio_util::sync::CancellationToken;
 
 use duya_protocol::{
     ActorId, CallId, CapabilityGrant, ConnectionId, ContractSlotBindingRecord, EnvironmentBinding,
-    HarnessSpec, JournalEvent, JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId, WireFrame,
+    GrantId, HarnessSpec, JournalEvent, JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId,
+    WireFrame,
 };
+use kernel_environment::EffectivePolicy;
 
 /// Live in-memory handle for an `ACTIVE` (or `STARTING`) actor.
 /// `PARKED`, `TERMINATED`, and `FAILED` actors hold ZERO entries here (spec Invariant 13).
@@ -20,11 +22,15 @@ pub struct ActiveActorHandle {
     pub epoch: LeaseEpoch,
     pub connection_id: ConnectionId,
     pub lease_expires_at_ms: AtomicI64,
+    /// Last lease expiry durably persisted in SQLite (used to skip redundant heartbeat fsyncs).
+    pub persisted_lease_expires_at_ms: AtomicI64,
     pub pending_read_bytes: AtomicU64,
     pub has_read_byte_budget: bool,
     pub mounts: RwLock<Vec<MountSpec>>,
     pub environment: RwLock<Option<EnvironmentBinding>>,
     pub grants: RwLock<Vec<CapabilityGrant>>,
+    /// Per-grant compiled security policy cache, cleared synchronously on grant mutations.
+    pub policy_cache: DashMap<Option<GrantId>, Arc<EffectivePolicy>>,
     /// Out-of-band push channel to the harness UDS writer task.
     pub push_tx: mpsc::UnboundedSender<WireFrame>,
     /// Wakes a blocked `receive()` call immediately on new message or signal.

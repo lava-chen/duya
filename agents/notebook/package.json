@@ -21,7 +21,7 @@
     "README.md"
   ],
   "bin": {
-    "duya-agent-notebook": "./dist/engine/notebook-cli.js"
+    "duya-agent-notebook": "./dist/engine/notebook-cli.cjs"
   },
   "exports": {
     "./ui": "./src/ui/index.tsx",
@@ -49,7 +49,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node scripts/build-cli.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

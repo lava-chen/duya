@@ -1,7 +1,7 @@
 import { DexterPredictionEpisode } from "./session.js";
 import type { ActionObservation, ActionPrediction } from "../../inference/action/index.js";
 import type { ProviderRoute } from "../../inference/governance.js";
-import { decodeDexterReply, type DexterRect, type DexterRow } from "./protocol.js";
+import { decodeDexterReply, DEXTER_PROTOCOL_VERSION, type DexterRect, type DexterRow } from "./protocol.js";
 
 export type { DexterRect } from "./protocol.js";
 
@@ -9,6 +9,14 @@ const MAX_IMAGE = 512 * 1024;
 const MAX_WIRE = 4 * 1024 * 1024;
 const MAX_BUFFERED = MAX_WIRE;
 const MAX_STEPS = 128;
+export const dexterActionCatalog = {
+  providerId: "dexter", modelId: "dexter-local", displayName: "Dexter (local)", source: "builtin",
+  interfaces: [{
+    kind: "action", id: "duya.action@1", protocol: `dexter-msgpack-v${DEXTER_PROTOCOL_VERSION}`,
+    observation: ["jpeg", "pointer-state"], output: "pointer-action-chunk", maxSteps: MAX_STEPS,
+    episodeReset: true, predictionOnly: true,
+  }],
+} as const;
 const MAX_COORDINATE = 1_000_000;
 const PREDICT_TIMEOUT_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 120_000;

@@ -1,10 +1,14 @@
+pub mod ax_tree;
 pub mod backend;
 pub mod backends;
 pub mod data_channel;
 pub mod frame_ring;
+pub mod motion;
 pub mod protocol;
 pub mod provider_server;
 pub mod safety;
 pub mod session;
+pub mod stitch;
+pub mod telemetry;
 pub mod transport;
 pub mod visual;

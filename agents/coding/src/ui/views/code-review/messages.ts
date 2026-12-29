@@ -13,6 +13,11 @@ const en = {
   noText: "No line changes to display.", unchanged: "unchanged lines", copy: "Copy",
   copyRelative: "Relative path", copyAbsolute: "Absolute path", copyName: "Filename", copyError: "Could not copy the path.",
   fileStatus: "File status", detached: "HEAD",
+  addComment: "Add note", commentPlaceholder: "Add a review note…", saveComment: "Save", cancel: "Cancel",
+  editComment: "Edit note", deleteComment: "Delete note", sent: "Sent", sendComments: "Send comments",
+  sendingComments: "Sending…", sendError: "Could not send comments.", clearSent: "Clear sent",
+  line: "Line", lines: "Lines", removedLine: "removed",
+  sendUnavailable: "No active conversation to send comments to.", addCommentOnLine: "Add comment on line",
 };
 type Keys = keyof typeof en;
 const zh: Record<Keys, string> = {
@@ -30,5 +35,10 @@ const zh: Record<Keys, string> = {
   noText: "没有可显示的行改动。", unchanged: "行未改动", copy: "复制",
   copyRelative: "相对路径", copyAbsolute: "绝对路径", copyName: "文件名", copyError: "无法复制路径。",
   fileStatus: "文件状态", detached: "HEAD",
+  addComment: "添加批注", commentPlaceholder: "输入审查批注…", saveComment: "保存", cancel: "取消",
+  editComment: "编辑批注", deleteComment: "删除批注", sent: "已发送", sendComments: "发送批注",
+  sendingComments: "正在发送…", sendError: "无法发送批注。", clearSent: "清除已发送",
+  line: "行", lines: "行", removedLine: "已删除",
+  sendUnavailable: "没有可发送批注的活动会话。", addCommentOnLine: "在此行添加批注",
 };
 export const reviewMessages = (locale: string): Record<Keys, string> => locale.toLowerCase().startsWith("zh") ? zh : en;

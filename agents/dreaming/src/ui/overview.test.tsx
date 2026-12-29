@@ -119,3 +119,67 @@ it("keeps the workspace unauthorized if model preview fails", async () => {
   expect(screen.queryByRole("button", { name: "Authorize and start" })).toBeNull();
   expect(port.mock.calls.some(([op]) => op === "onboarding-start")).toBe(false);
 });
+
+it("prioritizes pending projects and opens the matching review directly", async () => {
+  const port = vi.fn(async (op: string, args?: unknown) => {
+    if (op === "scopes") return [{ id: "one", path: "/work/one" }, { id: "two", path: "/work/two" }];
+    if (op === "onboarding-status") return { state: "projects", enabled: true, modelLabel: "My model", projects: [
+      { id: "one", path: "/work/one", state: "done", entries: 2 },
+      { id: "two", path: "/work/two", state: "review", entries: 4 },
+    ] };
+    if (op === "overview") return { version: 0, changes: [], revocations: 0 };
+    if (op === "published-files") return { version: 0, epoch: 0, entries: 0, paths: [], nextOffset: null };
+    if (op === "review") return { status: { pending_candidate_id: "c1", last_decision: "candidate_pending" },
+      candidate: { candidate_id: "c1", candidate_digest: "test", base_version: 0, revocation_epoch: 0, changes: [
+        { type: "add", entry: { key: "network", entry_id: "note1", value: "Use loopback." } },
+      ] } };
+    if (op === "history") return [{ finished: 1770000000000, outcome: "candidate" }];
+    return [];
+  });
+  render(<dreaming.View host={{ locale: "en", pluginService: port } as HostContext} />);
+  const region = await screen.findByRole("region", { name: "Memory reflection" });
+  const rows = within(region).getAllByRole("button");
+  expect(rows[0].textContent).toContain("Needs review");
+  fireEvent.click(rows[0]);
+  await screen.findByText("Use loopback.");
+  expect(port).toHaveBeenCalledWith("review", { scopeId: "two" });
+  expect(screen.queryByText("candidate_pending")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Approve and publish" }));
+  expect(port).toHaveBeenCalledWith("approve", { scopeId: "two", candidate_id: "c1", candidate_digest: "test", base_version: 0, revocation_epoch: 0 });
+  await screen.findByRole("status");
+});
+
+it("keeps rules out of the way until requested and preserves their identity across edits", async () => {
+  let note: { key: string; value: string } | undefined;
+  const port = vi.fn(async (op: string, data?: unknown) => {
+    if (op === "overview") return { version: 0, changes: [], revocations: 0 };
+    if (op === "onboarding-status") return { state: "projects", projects: [] };
+    if (op === "published-files") return { version: 0, epoch: 0, entries: 0, paths: [], nextOffset: null };
+    if (op === "set-rule") note = data as typeof note;
+    if (op === "revoke-entry") note = undefined;
+    if (op === "list" && note) return [{ ...note, author_kind: "user", entry_id: "id1" }];
+    return [];
+  });
+  render(<dreaming.View host={{ locale: "en", pluginService: port } as HostContext} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage memories" }));
+  await screen.findByText("No saved memories yet");
+  expect(screen.queryByRole("textbox", { name: "New rule" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Add rule" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "New rule" }), { target: { value: "Use UTC" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Use UTC", { selector: "p" });
+  const original = note?.key;
+  expect(original).toMatch(/^rule\./);
+  fireEvent.change(screen.getByRole("textbox", { name: "Search memory" }), { target: { value: "unrelated" } });
+  await screen.findByText("No matching memories");
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Edit rule" }), { target: { value: "Use local time" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Use local time", { selector: "p" });
+  expect(note?.key).toBe(original);
+  fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  expect(note).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm revoke" }));
+  await screen.findByText("No saved memories yet");
+});

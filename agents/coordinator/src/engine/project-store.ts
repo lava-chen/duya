@@ -1,6 +1,10 @@
 import type { ProjectDocument } from "./project-document.js";
 import type { ProjectBrief } from "../project-brief.js";
 import type { ProjectConstraintLedger } from "./project-constraints.js";
+import type { ProjectBudgetState } from "./project-budget.js";
+import type { ProjectRoleDefinition } from "./role-config.js";
+import type { CoordinatorProgressState } from "./progress-guard.js";
+import type { ReminderCadenceState } from "./reminder-cadence.js";
 import { z } from "zod";
 import type { ChannelMessage, JsonValue } from "@duya-ai/protocol";
 
@@ -75,6 +79,8 @@ export type QueuedAgentRequest = {
   goal?: string;
   doneWhen?: string[];
   userWords?: string;
+  ownedPaths?: string[];
+  contextDocPaths?: string[];
   enqueuedAtMs: number;
 };
 
@@ -93,6 +99,7 @@ export type ProjectAgent = {
   worktreeCleaned?: boolean;
   lastDiffStat?: string;
   changedFiles?: string[];
+  ownedPaths?: string[];
 };
 
 export type Project = {
@@ -107,6 +114,11 @@ export type Project = {
   memory?: import("../project-memory.js").ProjectMemoryState;
   suggestedThreads?: import("../suggested-thread.js").SuggestedThread[];
   constraints?: ProjectConstraintLedger;
+  budget?: ProjectBudgetState;
+  roles?: ProjectRoleDefinition[];
+  progress?: CoordinatorProgressState;
+  reminderCadence?: ReminderCadenceState;
+  lastAuditEpoch?: number;
   phase: "idle" | "active" | "waiting_human";
   waitingForAnswer: boolean;
   needsVisibleReply: boolean;

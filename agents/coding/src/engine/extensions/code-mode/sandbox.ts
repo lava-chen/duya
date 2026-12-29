@@ -5,7 +5,7 @@ import { Worker, type WorkerOptions } from "node:worker_threads";
 declare const __DUYA_EMBEDDED_CODE_MODE_WORKER__: string | undefined;
 declare const __DUYA_CLI_BUNDLED__: boolean | undefined;
 
-export type SandboxOperation = "search" | "describe" | "call";
+export type SandboxOperation = "search" | "describe" | "call" | "store_get" | "store_set" | "store_list";
 
 export interface SandboxOptions {
   readonly timeoutMs: number;
@@ -146,7 +146,9 @@ export async function runCodeSandbox(code: string, options: SandboxOptions): Pro
           !("op" in message) || !("json" in message) || typeof message.json !== "string") return;
       const { id, op, json } = message;
       if (id !== ++lastRequestId || lastRequestId > 1024 ||
-          (op !== "search" && op !== "describe" && op !== "call") || Buffer.byteLength(json) > rpcBytes) {
+          (op !== "search" && op !== "describe" && op !== "call" &&
+            op !== "store_get" && op !== "store_set" && op !== "store_list") ||
+          Buffer.byteLength(json) > rpcBytes) {
         finish(failure("invalid_rpc", "Invalid Code Mode RPC.")); return;
       }
       const reply = (ok: boolean, json: string) => {

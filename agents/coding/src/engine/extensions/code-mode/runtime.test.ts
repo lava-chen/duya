@@ -4,7 +4,13 @@ import type { ToolExecOutcome } from "../types.js";
 import { createCodeModeBridge } from "./bridge.js";
 import { createCodeModeJournal } from "./journal.js";
 import { runCodeMode } from "./runtime.js";
-import { DEFAULT_CODE_MODE_LIMITS, resolveCodeModeLimits, type CodeModeHost } from "./types.js";
+import { createCodeModeSessionStore, type CodeModeStoreFilePort } from "./session-store.js";
+import {
+  DEFAULT_CODE_MODE_LIMITS,
+  resolveCodeModeLimits,
+  type CodeModeHost,
+  type CodeModeStoreBridge,
+} from "./types.js";
 
 const done = (output: unknown): ToolExecOutcome => ({ kind: "done", ok: true, output });
 function deferred<T = void>() {
@@ -239,5 +245,83 @@ describe("Code Mode bridge/runtime", () => {
     });
     expect(records().some(row => row.kind === "codemode.invocation.completed" &&
       (row.data as { code?: string }).code === "tool_output_too_large")).toBe(true);
+  });
+
+  it("persists and reads values across scripts via tools.store backed by the session store", async () => {
+    const files = new Map<string, Uint8Array>();
+    const port: CodeModeStoreFilePort = {
+      async ensureDirectory(sessionId) { if (!files.has(sessionId)) files.set(sessionId, new Uint8Array(0)); },
+      async append(sessionId, chunk) {
+        const prev = files.get(sessionId) ?? new Uint8Array(0);
+        const next = new Uint8Array(prev.byteLength + chunk.byteLength);
+        next.set(prev, 0);
+        next.set(chunk, prev.byteLength);
+        files.set(sessionId, next);
+      },
+      async size(sessionId) { return files.get(sessionId)?.byteLength ?? 0; },
+      async read(sessionId, offset, length) { return (files.get(sessionId) ?? new Uint8Array(0)).slice(offset, offset + length); },
+      async truncate(sessionId, size) { files.set(sessionId, (files.get(sessionId) ?? new Uint8Array(0)).slice(0, size)); },
+      async removeSession(sessionId) { files.delete(sessionId); },
+    };
+    const sessionStore = createCodeModeSessionStore({ files: port, now: () => 1_000 });
+    const sessionId = "session-1";
+    const store: CodeModeStoreBridge = {
+      async get(key) { return (await sessionStore.get(sessionId, key))?.value; },
+      async set(key, value, desc) {
+        const record = await sessionStore.set(sessionId, "turn-1", key, value, desc);
+        return { bytes: Buffer.byteLength(JSON.stringify(record)) };
+      },
+      async list() {
+        const records = await sessionStore.list(sessionId);
+        return records.map(record => ({
+          key: record.key,
+          bytes: Buffer.byteLength(JSON.stringify(record)),
+          ...(record.desc !== undefined ? { desc: record.desc } : {}),
+        }));
+      },
+    };
+
+    const first = fixture(undefined, { store });
+    const writeResult = await runCodeMode(
+      'return await tools.store.set("summary", { count: 3 }, "file count");',
+      first.host,
+    );
+    expect(writeResult).toMatchObject({ ok: true, completed_calls: 0, value: { bytes: expect.any(Number) } });
+    const updated = first.records().find(entry => entry.kind === "codemode.store.updated");
+    expect(updated).toMatchObject({ kind: "codemode.store.updated", data: { key: "summary", bytes: expect.any(Number) } });
+    expect(JSON.stringify(updated)).not.toContain('"count"');
+
+    const second = fixture(undefined, { store });
+    const readResult = await runCodeMode(
+      'return { value: await tools.store.get("summary"), keys: await tools.store.list() };',
+      second.host,
+    );
+    expect(readResult).toMatchObject({
+      ok: true,
+      completed_calls: 0,
+      value: {
+        value: { count: 3 },
+        keys: [{ key: "summary", bytes: expect.any(Number), desc: "file count" }],
+      },
+    });
+  });
+
+  it("rejects tools.store calls recoverably when host.store is omitted", async () => {
+    const { host } = fixture();
+    const result = await runCodeMode(
+      `let caught = "";
+       try { await tools.store.get("x"); }
+       catch (e) { caught = String(e?.message ?? e); }
+       return { recovered: true, caught };`,
+      host,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      completed_calls: 0,
+      value: {
+        recovered: true,
+        caught: expect.stringContaining("Session store is not available."),
+      },
+    });
   });
 });

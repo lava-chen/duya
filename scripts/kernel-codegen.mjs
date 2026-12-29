@@ -7,6 +7,16 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const schema = resolve(root, "kernel/protocol/v1/schema.json");
 const protocol = resolve(root, "sdk/typescript/packages/protocol");
+const pythonTypes = resolve(root, "sdk/python/duya_harness_sdk/protocol_types.py");
+const pythonCodegen = resolve(root, "scripts/generate-python-types.mjs");
+
+function generatePython(schemaPath = schema, outPath = pythonTypes, extraArgs = []) {
+  const run = spawnSync(process.execPath, [
+    pythonCodegen, "--schema", schemaPath, "--out", outPath, ...extraArgs,
+  ], { cwd: root, stdio: "inherit" });
+  if (run.error) throw run.error;
+  if (run.status !== 0) throw new Error("Python protocol type generation failed");
+}
 
 function generate(args = []) {
   const run = spawnSync("cargo", [
@@ -42,7 +52,8 @@ function check() {
         throw new Error("Generated protocol differs at " + checkedIn);
       }
     }
-    console.log("Protocol drift check passed for " + pairs.length + " files.");
+    generatePython(candidateSchema, pythonTypes, ["--check"]);
+    console.log("Protocol drift check passed for " + pairs.length + " files + Python types.");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -51,6 +62,7 @@ function check() {
 switch (process.argv.slice(2).join(" ")) {
   case "":
     generate();
+    generatePython();
     break;
   case "--check":
     check();

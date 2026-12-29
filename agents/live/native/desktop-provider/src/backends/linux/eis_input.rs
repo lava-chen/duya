@@ -22,6 +22,8 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
 
 use crate::backend::{GuardState, InputOp, InputPermit, MouseButton};
+use crate::motion::{MotionStep, plan_pointer_trajectory, segment_text_for_safe_typing};
+use crate::protocol::{InputBackendKind, PointerMotionProfile};
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -35,6 +37,7 @@ enum EisCommand {
 struct EisWorkerState {
     context: ei::Context,
     pointer_device: Option<reis::event::Device>,
+    relative_pointer_device: Option<reis::event::Device>,
     keyboard_device: Option<reis::event::Device>,
     text_device: Option<reis::event::Device>,
     resumed: bool,
@@ -97,6 +100,7 @@ impl EisInputEmitter {
                     let mut st = EisWorkerState {
                         context,
                         pointer_device: None,
+                        relative_pointer_device: None,
                         keyboard_device: None,
                         text_device: None,
                         resumed: false,
@@ -234,7 +238,11 @@ fn handle_ei_event(st: &mut EisWorkerState, ev: EiEvent) -> bool {
         }
         EiEvent::DeviceAdded(dev_ev) => {
             let dev = dev_ev.device;
+            if dev.has_capability(DeviceCapability::Pointer) {
+                st.relative_pointer_device = Some(dev.clone());
+            }
             if dev.has_capability(DeviceCapability::PointerAbsolute)
+                || dev.has_capability(DeviceCapability::Pointer)
                 || dev.has_capability(DeviceCapability::Button)
             {
                 st.pointer_device = Some(dev.clone());
@@ -296,6 +304,177 @@ fn execute_input_op(
             dev.device().frame(serial, now_us);
             dev.device().stop_emulating(serial);
         }
+        InputOp::MoveMouseRelative { dx, dy } => {
+            let dev = st
+                .relative_pointer_device
+                .clone()
+                .or_else(|| st.pointer_device.clone())
+                .ok_or_else(|| anyhow::anyhow!("no EIS relative pointer device"))?;
+            let ptr = dev
+                .interface::<ei::Pointer>()
+                .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_pointer"))?;
+            let seq = st.sequence;
+            st.sequence += 1;
+            let serial = st.last_serial;
+            permit.check()?;
+            st.dirty_batch = true;
+            dev.device().start_emulating(seq, serial);
+            ptr.motion_relative(dx, dy);
+            dev.device().frame(serial, now_us);
+            dev.device().stop_emulating(serial);
+        }
+        InputOp::MouseDown { x, y, button } => {
+            let dev = st
+                .pointer_device
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("no EIS pointer device"))?;
+            let btn = dev
+                .interface::<ei::Button>()
+                .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_button"))?;
+            let seq = st.sequence;
+            st.sequence += 1;
+            let serial = st.last_serial;
+            permit.check()?;
+            st.dirty_batch = true;
+            dev.device().start_emulating(seq, serial);
+            if let (Some(px), Some(py)) = (x, y) {
+                let ptr = dev
+                    .interface::<ei::PointerAbsolute>()
+                    .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_pointer_absolute"))?;
+                ptr.motion_absolute(px as f32, py as f32);
+                dev.device().frame(serial, now_us);
+            }
+            let code = track_button_down(&mut st.pressed_buttons, button);
+            btn.button(code, ei::button::ButtonState::Press);
+            dev.device().frame(serial, now_us.saturating_add(5_000));
+            dev.device().stop_emulating(serial);
+        }
+        InputOp::MouseUp { x, y, button } => {
+            let dev = st
+                .pointer_device
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("no EIS pointer device"))?;
+            let btn = dev
+                .interface::<ei::Button>()
+                .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_button"))?;
+            let seq = st.sequence;
+            st.sequence += 1;
+            let serial = st.last_serial;
+            permit.check()?;
+            st.dirty_batch = true;
+            dev.device().start_emulating(seq, serial);
+            if let (Some(px), Some(py)) = (x, y) {
+                let ptr = dev
+                    .interface::<ei::PointerAbsolute>()
+                    .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_pointer_absolute"))?;
+                ptr.motion_absolute(px as f32, py as f32);
+                dev.device().frame(serial, now_us);
+            }
+            let code = track_button_up(&mut st.pressed_buttons, button);
+            btn.button(code, ei::button::ButtonState::Released);
+            dev.device().frame(serial, now_us.saturating_add(5_000));
+            dev.device().stop_emulating(serial);
+        }
+        InputOp::KeyDown { key } => {
+            let dev = st
+                .keyboard_device
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("no EIS keyboard device"))?;
+            let kb = dev
+                .interface::<ei::Keyboard>()
+                .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_keyboard"))?;
+            let seq = st.sequence;
+            st.sequence += 1;
+            let serial = st.last_serial;
+            permit.check()?;
+            let code = track_key_down(&mut st.pressed_keys, &key)?;
+            st.dirty_batch = true;
+            dev.device().start_emulating(seq, serial);
+            kb.key(code, ei::keyboard::KeyState::Press);
+            dev.device().frame(serial, now_us);
+            dev.device().stop_emulating(serial);
+        }
+        InputOp::KeyUp { key } => {
+            let dev = st
+                .keyboard_device
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("no EIS keyboard device"))?;
+            let kb = dev
+                .interface::<ei::Keyboard>()
+                .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_keyboard"))?;
+            let seq = st.sequence;
+            st.sequence += 1;
+            let serial = st.last_serial;
+            permit.check()?;
+            let code = track_key_up(&mut st.pressed_keys, &key)?;
+            st.dirty_batch = true;
+            dev.device().start_emulating(seq, serial);
+            kb.key(code, ei::keyboard::KeyState::Released);
+            dev.device().frame(serial, now_us);
+            dev.device().stop_emulating(serial);
+        }
+        InputOp::Drag {
+            from,
+            to,
+            button,
+            motion,
+        } => {
+            let dev = st
+                .pointer_device
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("no EIS pointer device"))?;
+            let ptr = dev
+                .interface::<ei::PointerAbsolute>()
+                .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_pointer_absolute"))?;
+            let btn = dev
+                .interface::<ei::Button>()
+                .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_button"))?;
+            let rel_ptr = st
+                .relative_pointer_device
+                .as_ref()
+                .and_then(|d| d.interface::<ei::Pointer>())
+                .or_else(|| dev.interface::<ei::Pointer>());
+            let use_relative = motion
+                .as_ref()
+                .is_some_and(|m| m.backend == InputBackendKind::RelativeHid)
+                && rel_ptr.is_some();
+            let steps = plan_drag_steps(from, to, motion.as_ref());
+
+            let seq = st.sequence;
+            st.sequence += 1;
+            let serial = st.last_serial;
+            permit.check()?;
+            st.dirty_batch = true;
+            dev.device().start_emulating(seq, serial);
+            ptr.motion_absolute(from[0] as f32, from[1] as f32);
+            dev.device().frame(serial, now_us);
+
+            let code = track_button_down(&mut st.pressed_buttons, button);
+            btn.button(code, ei::button::ButtonState::Press);
+            let mut ts = now_us.saturating_add(5_000);
+            dev.device().frame(serial, ts);
+
+            for step in steps {
+                if permit.check().is_err() {
+                    // Keep button tracked in `st.pressed_buttons` so `release_held()`
+                    // can clean up if this connection ever flushes or recovers.
+                    dev.device().stop_emulating(serial);
+                    anyhow::bail!("preempted mid-drag");
+                }
+                if use_relative && let Some(ref rel) = rel_ptr {
+                    rel.motion_relative(step.dx, step.dy);
+                } else {
+                    ptr.motion_absolute(step.x, step.y);
+                }
+                ts = ts.saturating_add(step.dt_us.max(1));
+                dev.device().frame(serial, ts);
+            }
+
+            let _ = track_button_up(&mut st.pressed_buttons, button);
+            btn.button(code, ei::button::ButtonState::Released);
+            dev.device().frame(serial, ts.saturating_add(5_000));
+            dev.device().stop_emulating(serial);
+        }
         InputOp::Click {
             x,
             y,
@@ -312,11 +491,7 @@ fn execute_input_op(
             let btn = dev
                 .interface::<ei::Button>()
                 .ok_or_else(|| anyhow::anyhow!("EIS device lacks ei_button"))?;
-            let code = match button {
-                MouseButton::Left => BTN_LEFT,
-                MouseButton::Right => BTN_RIGHT,
-                MouseButton::Middle => BTN_MIDDLE,
-            };
+            let code = mouse_button_code(button);
             let seq = st.sequence;
             st.sequence += 1;
             let serial = st.last_serial;
@@ -358,6 +533,7 @@ fn execute_input_op(
             dev.device().stop_emulating(serial);
         }
         InputOp::TypeText { text } => {
+            let chunks = segment_text_for_safe_typing(&text, true, 16);
             if let Some(dev) = st.text_device.clone()
                 && let Some(ei_text) = dev.interface::<ei::Text>()
             {
@@ -367,8 +543,16 @@ fn execute_input_op(
                 permit.check()?;
                 st.dirty_batch = true;
                 dev.device().start_emulating(seq, serial);
-                ei_text.utf8(&text);
-                dev.device().frame(serial, now_us);
+                let mut ts = now_us;
+                for chunk in chunks {
+                    if permit.check().is_err() {
+                        dev.device().stop_emulating(serial);
+                        anyhow::bail!("preempted mid-typing");
+                    }
+                    ei_text.utf8(&chunk);
+                    dev.device().frame(serial, ts);
+                    ts = ts.saturating_add(4_000);
+                }
                 dev.device().stop_emulating(serial);
             } else {
                 let dev = st
@@ -384,26 +568,35 @@ fn execute_input_op(
                 permit.check()?;
                 st.dirty_batch = true;
                 dev.device().start_emulating(seq, serial);
-                for ch in text.chars() {
-                    if let Some((code, shift)) = ascii_to_evdev_keycode(ch) {
-                        if permit.check().is_err() {
-                            dev.device().stop_emulating(serial);
-                            anyhow::bail!("preempted mid-typing");
+                let mut ts = now_us;
+                for chunk in chunks {
+                    if permit.check().is_err() {
+                        dev.device().stop_emulating(serial);
+                        anyhow::bail!("preempted mid-typing");
+                    }
+                    for ch in chunk.chars() {
+                        if let Some((code, shift)) = ascii_to_evdev_keycode(ch) {
+                            if permit.check().is_err() {
+                                dev.device().stop_emulating(serial);
+                                anyhow::bail!("preempted mid-typing");
+                            }
+                            if shift {
+                                kb.key(42, ei::keyboard::KeyState::Press);
+                                st.pressed_keys.insert(42);
+                            }
+                            kb.key(code, ei::keyboard::KeyState::Press);
+                            st.pressed_keys.insert(code);
+                            ts = ts.saturating_add(4_000);
+                            dev.device().frame(serial, ts);
+                            kb.key(code, ei::keyboard::KeyState::Released);
+                            st.pressed_keys.remove(&code);
+                            if shift {
+                                kb.key(42, ei::keyboard::KeyState::Released);
+                                st.pressed_keys.remove(&42);
+                            }
+                            ts = ts.saturating_add(4_000);
+                            dev.device().frame(serial, ts);
                         }
-                        if shift {
-                            kb.key(42, ei::keyboard::KeyState::Press);
-                            st.pressed_keys.insert(42);
-                        }
-                        kb.key(code, ei::keyboard::KeyState::Press);
-                        st.pressed_keys.insert(code);
-                        dev.device().frame(serial, now_us + 4_000);
-                        kb.key(code, ei::keyboard::KeyState::Released);
-                        st.pressed_keys.remove(&code);
-                        if shift {
-                            kb.key(42, ei::keyboard::KeyState::Released);
-                            st.pressed_keys.remove(&42);
-                        }
-                        dev.device().frame(serial, now_us + 8_000);
                     }
                 }
                 dev.device().stop_emulating(serial);
@@ -452,6 +645,60 @@ fn execute_input_op(
     st.context.flush()?;
     st.dirty_batch = false;
     Ok(())
+}
+
+fn mouse_button_code(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => BTN_LEFT,
+        MouseButton::Right => BTN_RIGHT,
+        MouseButton::Middle => BTN_MIDDLE,
+    }
+}
+
+fn track_button_down(pressed: &mut HashSet<u32>, button: MouseButton) -> u32 {
+    let code = mouse_button_code(button);
+    pressed.insert(code);
+    code
+}
+
+fn track_button_up(pressed: &mut HashSet<u32>, button: MouseButton) -> u32 {
+    let code = mouse_button_code(button);
+    pressed.remove(&code);
+    code
+}
+
+fn track_key_down(pressed: &mut HashSet<u32>, key: &str) -> anyhow::Result<u32> {
+    let code = key_name_to_evdev(key)
+        .ok_or_else(|| anyhow::anyhow!("unrecognized key name for KeyDown: {key}"))?;
+    pressed.insert(code);
+    Ok(code)
+}
+
+fn track_key_up(pressed: &mut HashSet<u32>, key: &str) -> anyhow::Result<u32> {
+    let code = key_name_to_evdev(key)
+        .ok_or_else(|| anyhow::anyhow!("unrecognized key name for KeyUp: {key}"))?;
+    pressed.remove(&code);
+    Ok(code)
+}
+
+fn plan_drag_steps(
+    from: [i32; 2],
+    to: [i32; 2],
+    motion: Option<&PointerMotionProfile>,
+) -> Vec<MotionStep> {
+    let default_profile;
+    let profile = match motion {
+        Some(p) => p,
+        None => {
+            default_profile = PointerMotionProfile::default();
+            &default_profile
+        }
+    };
+    plan_pointer_trajectory(
+        [from[0] as f32, from[1] as f32],
+        [to[0] as f32, to[1] as f32],
+        profile,
+    )
 }
 
 fn emit_releases(codes: &HashSet<u32>, mut release: impl FnMut(u32)) {
@@ -699,5 +946,53 @@ mod tests {
         emit_releases(&HashSet::from([42]), |code| posted.push(("key_up", code)));
         emit_releases(&HashSet::new(), |_| panic!("phantom release"));
         assert_eq!(posted, [("button_up", BTN_LEFT), ("key_up", 42)]);
+    }
+
+    #[test]
+    fn held_button_and_key_tracking_cleans_up_properly() {
+        let mut buttons = HashSet::new();
+        assert_eq!(track_button_down(&mut buttons, MouseButton::Left), BTN_LEFT);
+        assert_eq!(
+            track_button_down(&mut buttons, MouseButton::Right),
+            BTN_RIGHT
+        );
+        assert!(buttons.contains(&BTN_LEFT) && buttons.contains(&BTN_RIGHT));
+        assert_eq!(track_button_up(&mut buttons, MouseButton::Left), BTN_LEFT);
+        assert!(!buttons.contains(&BTN_LEFT));
+
+        let mut released_btns = vec![];
+        emit_releases(&buttons, |code| released_btns.push(code));
+        assert_eq!(released_btns, vec![BTN_RIGHT]);
+
+        let mut keys = HashSet::new();
+        let ctrl = track_key_down(&mut keys, "ctrl").unwrap();
+        let shift = track_key_down(&mut keys, "shift").unwrap();
+        assert!(keys.contains(&ctrl) && keys.contains(&shift));
+        assert!(track_key_down(&mut keys, "unknown_key_xyz").is_err());
+        assert_eq!(track_key_up(&mut keys, "ctrl").unwrap(), ctrl);
+        assert!(!keys.contains(&ctrl));
+
+        let mut released_keys = vec![];
+        emit_releases(&keys, |code| released_keys.push(code));
+        assert_eq!(released_keys, vec![shift]);
+    }
+
+    #[test]
+    fn drag_planning_uses_motion_profile_and_relative_deltas_sum_to_displacement() {
+        let profile = PointerMotionProfile {
+            backend: InputBackendKind::RelativeHid,
+            duration_ms: 120,
+            sample_hz: 120,
+            ..Default::default()
+        };
+        let steps = plan_drag_steps([100, 150], [420, 310], Some(&profile));
+        assert!(steps.len() >= 2);
+        let sum_dx: f32 = steps.iter().map(|s| s.dx).sum();
+        let sum_dy: f32 = steps.iter().map(|s| s.dy).sum();
+        assert!((sum_dx - 320.0).abs() < 1e-2);
+        assert!((sum_dy - 160.0).abs() < 1e-2);
+        let last = steps.last().unwrap();
+        assert_eq!(last.x, 420.0);
+        assert_eq!(last.y, 310.0);
     }
 }

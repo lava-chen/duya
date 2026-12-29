@@ -23,6 +23,38 @@ export function notebookModelGrants(models: NotebookModelSelection = NOTEBOOK_MO
 
 const response = z.object({ content: z.array(z.unknown()) });
 const toolResult = z.object({ type: z.literal("tool_use"), name: z.literal("submit_review"), input: z.unknown() });
+const editToolResult = z.object({ type: z.literal("tool_use"), name: z.literal("submit_edit"), input: z.unknown() });
+
+export async function requestNotebookSelectionEdit(
+  conn: Pick<HarnessConnection, "invoke">,
+  input: { system: string; text: string; schema: Record<string, unknown> },
+  signal: AbortSignal,
+  requestId: string = crypto.randomUUID(),
+  modelProfile: string = NOTEBOOK_MODELS.slow,
+): Promise<unknown> {
+  const reply = await conn.invoke(modelResource(modelProfile), "complete", {
+    system: input.system,
+    messages: [{ role: "user", content: [{ type: "text", text: input.text }] }],
+    tools: [{
+      name: "submit_edit",
+      description: "Return the edited replacement for the selected text and a concise summary; does not write to the document.",
+      inputSchema: input.schema,
+    }],
+    toolChoice: { name: "submit_edit" },
+    parallelToolCalls: false,
+    maxTokens: 4096,
+  } as JsonValue, {
+    stream: false,
+    sideEffect: false,
+    idempotencyKey: `notebook-selection-edit:${requestId}`,
+    timeoutMs: SLOW_MODEL_TIMEOUT_MS,
+    signal,
+  });
+  const content = response.parse(reply.output).content;
+  const calls = content.filter(block => block && typeof block === "object" && "type" in block && block.type === "tool_use");
+  if (calls.length !== 1) throw new Error("Expected one Notebook selection edit result");
+  return editToolResult.parse(calls[0]).input;
+}
 
 export async function requestNotebookReview(
   conn: Pick<HarnessConnection, "invoke">,

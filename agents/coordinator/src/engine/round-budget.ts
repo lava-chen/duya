@@ -21,6 +21,7 @@ export const ORCHESTRATION_TOOLS: ReadonlySet<string> = new Set([
   "list_worker_models",
   "verify_worker_result",
   "review_agent_result",
+  "audit_project_completion",
   "close_job",
   "list_constraints",
   "list_tasks",

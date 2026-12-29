@@ -1,3 +1,4 @@
+import { neutralizeEnvelopeTags } from "./peer-envelope.js";
 import type { ProjectJobUsage } from "./project-store.js";
 
 /** Approximate character budget for 4k tokens with 800-token head and tail excerpts. */
@@ -18,6 +19,7 @@ export interface FormattedWorkerReport {
   open_questions?: readonly string[];
   failure_code?: string;
   usage?: ProjectJobUsage;
+  evidence_brief?: unknown;
 }
 
 /**
@@ -43,13 +45,16 @@ function compactReport(report: FormattedWorkerReport): Record<string, unknown> {
     ...(report.job_id ? { job_id: report.job_id } : {}),
     ...(report.goal ? { goal: report.goal } : {}),
     ...(report.done_when?.length ? { done_when: report.done_when } : {}),
-    message: truncateHeadTail(report.message),
+    // Neutralize after truncation so head/tail slicing keeps clean boundaries
+    // and never leaves raw or forged envelope tags in the final payload.
+    message: neutralizeEnvelopeTags(truncateHeadTail(report.message)),
     ...(report.changed_files?.length ? { changed_files: report.changed_files } : {}),
     ...(report.verification?.length ? { verification: report.verification } : {}),
     ...(report.artifacts?.length ? { artifacts: report.artifacts } : {}),
     ...(report.open_questions?.length ? { open_questions: report.open_questions } : {}),
     ...(report.failure_code ? { failure_code: report.failure_code } : {}),
     ...(report.usage ? { usage: report.usage } : {}),
+    ...(report.evidence_brief !== undefined ? { evidence_brief: report.evidence_brief } : {}),
   };
   return out;
 }

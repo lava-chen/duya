@@ -14,6 +14,7 @@ import type {
   EnvironmentBinding,
   JsonValue,
   SecurityProfile,
+  StateEntryRecord,
   SupervisionPolicy,
 } from "@duya-ai/protocol";
 import { SessionStore } from "./store.js";
@@ -244,6 +245,18 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
+  async listEntries(
+    actorId: string,
+    opts?: { afterSeq?: number; limit?: number },
+  ): Promise<StateEntryRecord[]> {
+    const res = await this.kernel.actors.entries({
+      actor_id: actorId,
+      after_seq: opts?.afterSeq ?? 0,
+      limit: opts?.limit ?? 16,
+    });
+    return res.entries;
+  }
+
   async forkSession(
     sourceActorId: string,
     opts?: { atCpSeq?: number | null; idempotencyKey?: string },
@@ -460,6 +473,7 @@ export function sessionPort<S extends SessionProjection>(client: DuyaSessionClie
   return {
     createSession: input => client.createSession(input),
     listSessionSummaries: options => client.listSessionSummaries(options),
+    listEntries: (id, opts) => client.listEntries(id, opts),
     listWorkspaceFiles: (id, path, cursor) => client.listWorkspaceFiles(id, path, cursor),
     readWorkspaceFile: (id, path) => client.readWorkspaceFile(id, path),
     readWorkspaceArtifact: (id, entryId, signal) => client.readWorkspaceArtifact(id, entryId, signal),

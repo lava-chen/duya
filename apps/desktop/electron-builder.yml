@@ -109,8 +109,8 @@ linux:
   artifactName: "${productName}-${version}-${arch}.${ext}"
   desktop:
     entry:
-      Name: DUYA Beta
-      Comment: AI Agent Desktop Client (Beta)
+      Name: DUYA
+      Comment: Local-first AI Agent Workbench
       Categories: Development;IDE;
       StartupWMClass: duya
   target:

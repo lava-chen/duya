@@ -127,7 +127,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, d
     <div className="duya-hub-list">
       <PluginHubItem title={appName} image={officialMarketplaceIcon(`duya-official.${onlyPreset}`)}
         label={t(`View ${appName} tools`, `查看 ${appName} 工具`)}
-        description={connected.length ? t(`${availableTools.length} ${availableTools.length === 1 ? "tool" : "tools"} · ${hasWrites ? "Writes require approval" : "Read-only"}`, `${availableTools.length} 个工具 · ${hasWrites ? "写入需确认" : "只读"}`) : undefined}
+        description={connected.length ? t(`${availableTools.length} ${availableTools.length === 1 ? "tool" : "tools"} · ${hasWrites ? "Every call requires approval" : "Read-only"}`, `${availableTools.length} 个工具 · ${hasWrites ? "每次调用需确认" : "只读"}`) : undefined}
         status={busy && preset ? t("Authorizing…", "正在授权…")
           : !inventory ? undefined : connected.length ? t("Connected", "已连接")
             : signInRequired ? t("Sign-in required", "需要重新授权")
@@ -139,6 +139,10 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, d
     </div>
     {!panel && !preset && !detail && !busy && !installing && presets.some(row => row.browserLogin) && (
       <div className="duya-hub-dialog-actions">
+        {onlyPreset === "github" && connected.length > 0 && port.manageRepositories &&
+          <Button onClick={() => void port.manageRepositories!().catch(() => setError(t("Could not open GitHub.", "无法打开 GitHub。")))}>
+            {t("Manage repositories", "管理仓库")}
+          </Button>}
         <Button onClick={() => accounts.length ? setPanel("accounts") : openAccount(onlyPreset)}>
           {accounts.length ? t("Manage accounts", "管理账户") : addLabel(onlyPreset)}
         </Button>
@@ -224,11 +228,14 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, d
           control={<Button disabled={busy} onClick={() => void onAction(() => port.reconnect(detail.id))}>{t("Check now", "立即检查")}</Button>} />}
       </SettingsGroup>
       {detail.writeMode && port.setWriteMode && <SettingsGroup>
-        <SettingsRow title={detail.writeMode === "read-write" ? t("Repository writes enabled", "已启用仓库写入") : t("Read only", "只读模式")}
-          description={t("The provider controls account access. Session permissions still apply. Calls in read-write mode require confirmation.", "服务方管理账号访问范围。会话权限仍然有效；读写模式下每次调用都需要确认。")}
+        <SettingsRow title={detail.writeMode === "read-write" ? t("Write tools enabled in Duya", "Duya 已开放写入工具") : t("Read only", "只读模式")}
+          description={detail.preset === "github"
+            ? t("GitHub manages repository access and permissions. Duya can limit tools to reads. Every call in read-write mode needs confirmation.",
+              "请在 GitHub 管理仓库范围和读写权限。Duya 可限制为仅读取，开放写入工具后每次调用都需确认。")
+            : t("The provider controls account access. Session permissions still apply. Calls in read-write mode require confirmation.", "服务方管理账号访问范围。会话权限仍然有效；读写模式下每次调用都需要确认。")}
           control={<Button disabled={busy} onClick={() => void onAction(() =>
             port.setWriteMode!(detail.id, detail.writeMode === "read-write" ? "read-only" : "read-write"))}>
-            {detail.writeMode === "read-write" ? t("Switch to read only", "切换为只读") : t("Enable repository writes", "启用仓库写入")}
+            {detail.writeMode === "read-write" ? t("Switch to read only", "切换为只读") : t("Enable write tools", "开放写入工具")}
           </Button>} />
       </SettingsGroup>}
       {detail.auth === "pat" && <form className="duya-settings-fields" onSubmit={event => {

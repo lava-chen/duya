@@ -1,0 +1,330 @@
+@layer duya.host {
+  .duya-generic-sidebar {
+    display: grid;
+    gap: var(--duya-space-2);
+    padding: var(--duya-space-2);
+  }
+
+  .duya-generic-sidebar > header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: var(--duya-space-1);
+    min-block-size: var(--duya-row-height);
+  }
+
+  .duya-generic-sidebar-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--duya-type-control-size);
+    font-weight: var(--duya-weight-heading);
+    color: var(--duya-text-primary);
+  }
+
+  .duya-generic-sidebar-empty {
+    margin: 0;
+    padding-inline: var(--duya-row-pad-x);
+    color: var(--duya-text-secondary);
+    font-size: var(--duya-type-control-size);
+  }
+
+  .duya-generic-sidebar ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 2px;
+  }
+
+  .duya-generic-sidebar li > button {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--duya-space-2);
+    inline-size: 100%;
+    min-block-size: var(--duya-row-height);
+    padding-inline: var(--duya-row-pad-x);
+    border: 0;
+    border-radius: var(--duya-radius-item);
+    background: transparent;
+    color: var(--duya-text-primary);
+    font: inherit;
+    font-size: var(--duya-type-control-size);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .duya-generic-sidebar li > button:is(:hover, [aria-current="true"]) {
+    background: var(--duya-bg-selected);
+  }
+
+  .duya-generic-session-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .duya-generic-dot {
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: var(--duya-radius-pill);
+    background: var(--duya-control-off);
+    flex: none;
+  }
+
+  .duya-generic-dot[data-status="ACTIVE"],
+  .duya-generic-dot[data-status="STARTING"] {
+    background: var(--duya-success);
+  }
+
+  .duya-generic-dot[data-status="FAILED"] {
+    background: var(--duya-danger);
+  }
+
+  .duya-generic-workbench {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    block-size: 100%;
+    min-block-size: 0;
+    background: var(--duya-bg-stage);
+    color: var(--duya-text-primary);
+  }
+
+  .duya-generic-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--duya-space-2);
+    min-block-size: var(--duya-header-height);
+    padding: var(--duya-space-2) var(--duya-reading-pad);
+    border-block-end: 1px solid var(--duya-border-subtle);
+  }
+
+  .duya-generic-header-title {
+    margin: 0;
+    font-size: var(--duya-type-title-size);
+    font-weight: var(--duya-weight-heading);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .duya-generic-status {
+    font-size: var(--duya-type-meta-size);
+    color: var(--duya-text-secondary);
+    padding: 2px var(--duya-space-2);
+    border-radius: var(--duya-radius-pill);
+    background: var(--duya-bg-surface);
+    white-space: nowrap;
+  }
+
+  .duya-generic-status[data-status="ACTIVE"],
+  .duya-generic-status[data-status="STARTING"] {
+    color: var(--duya-success);
+  }
+
+  .duya-generic-status[data-status="FAILED"] {
+    color: var(--duya-danger);
+  }
+
+  .duya-generic-header-actions {
+    margin-inline-start: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-2);
+    min-inline-size: 0;
+  }
+
+  .duya-generic-workspace-path {
+    max-inline-size: 18rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--duya-type-meta-size);
+    color: var(--duya-text-secondary);
+    font-family: var(--duya-font-mono);
+  }
+
+  .duya-generic-traps {
+    display: grid;
+    gap: var(--duya-space-2);
+    padding: var(--duya-space-2) var(--duya-reading-pad);
+    border-block-end: 1px solid var(--duya-border-subtle);
+    background: color-mix(in srgb, var(--duya-warning) 10%, var(--duya-bg-surface));
+  }
+
+  .duya-generic-trap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--duya-space-2);
+  }
+
+  .duya-generic-trap code {
+    font-family: var(--duya-font-mono);
+    font-size: var(--duya-type-code-size);
+    color: var(--duya-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .duya-generic-trap-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-2);
+  }
+
+  .duya-generic-timeline {
+    overflow: auto;
+    min-block-size: 0;
+    padding: var(--duya-reading-pad);
+  }
+
+  .duya-generic-timeline-inner {
+    inline-size: min(100%, var(--duya-reading-width));
+    margin-inline: auto;
+    display: grid;
+    gap: var(--duya-space-3);
+  }
+
+  .duya-generic-empty {
+    margin: 0;
+    padding-block: clamp(2rem, 8vh, 5rem);
+    text-align: center;
+    color: var(--duya-text-secondary);
+  }
+
+  .duya-generic-empty h2 {
+    margin: 0 0 var(--duya-space-1);
+    font-size: var(--duya-type-title-size);
+    font-weight: var(--duya-weight-heading);
+    color: var(--duya-text-primary);
+  }
+
+  .duya-generic-empty p {
+    margin: 0;
+    font-size: var(--duya-type-control-size);
+    font-family: var(--duya-font-mono);
+  }
+
+  .duya-generic-error {
+    margin: 0;
+    padding: var(--duya-space-2) var(--duya-space-3);
+    border-radius: var(--duya-radius-item);
+    background: color-mix(in srgb, var(--duya-danger) 12%, transparent);
+    color: var(--duya-danger);
+    font-size: var(--duya-type-control-size);
+  }
+
+  .duya-generic-message {
+    display: grid;
+    gap: var(--duya-space-1);
+    padding: var(--duya-space-3);
+    border-radius: var(--duya-radius-md);
+    border: 1px solid var(--duya-border-subtle);
+    background: var(--duya-bg-surface);
+    overflow-wrap: anywhere;
+  }
+
+  .duya-generic-message[data-role="user"] {
+    background: color-mix(in srgb, var(--duya-accent) 9%, var(--duya-bg-elevated));
+    border-color: color-mix(in srgb, var(--duya-accent) 26%, var(--duya-border-subtle));
+  }
+
+  .duya-generic-message[data-role="assistant"] {
+    background: var(--duya-bg-elevated);
+  }
+
+  .duya-generic-message[data-role="event"],
+  .duya-generic-message[data-role="system"] {
+    background: var(--duya-bg-canvas);
+  }
+
+  .duya-generic-message[data-streaming="true"] {
+    border-color: color-mix(in srgb, var(--duya-success) 45%, var(--duya-border-subtle));
+  }
+
+  .duya-generic-message-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-2);
+    font-size: var(--duya-type-meta-size);
+    color: var(--duya-text-secondary);
+  }
+
+  .duya-generic-message-role {
+    font-weight: var(--duya-weight-emphasis);
+    color: var(--duya-text-primary);
+  }
+
+  .duya-generic-message-text {
+    margin: 0;
+    white-space: pre-wrap;
+    line-height: var(--duya-type-body-leading);
+    font-size: var(--duya-type-body-size);
+    user-select: text;
+  }
+
+  .duya-generic-raw {
+    font-size: var(--duya-type-meta-size);
+    color: var(--duya-text-secondary);
+  }
+
+  .duya-generic-raw > summary {
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .duya-generic-raw > pre {
+    margin: var(--duya-space-2) 0 0;
+    padding: var(--duya-space-2);
+    max-block-size: 16rem;
+    overflow: auto;
+    border-radius: var(--duya-radius-control);
+    background: var(--duya-bg-canvas);
+    border: 1px solid var(--duya-border-subtle);
+    font-family: var(--duya-font-mono);
+    font-size: var(--duya-type-code-size);
+    color: var(--duya-text-primary);
+    user-select: text;
+  }
+
+  .duya-generic-composer-wrap {
+    padding: var(--duya-space-3) var(--duya-reading-pad) var(--duya-space-4);
+    border-block-start: 1px solid var(--duya-border-subtle);
+    background: var(--duya-bg-stage);
+  }
+
+  .duya-generic-composer {
+    inline-size: min(100%, var(--duya-reading-width));
+    margin-inline: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--duya-space-2);
+    padding: var(--duya-space-2);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-composer);
+    background: var(--duya-bg-elevated);
+  }
+
+  .duya-generic-composer:focus-within {
+    border-color: var(--duya-focus);
+  }
+
+  .duya-generic-composer textarea {
+    inline-size: 100%;
+    min-block-size: 2.5rem;
+    max-block-size: 12rem;
+    resize: vertical;
+    padding: var(--duya-space-1) var(--duya-space-2);
+    border: 0;
+    background: transparent;
+    color: var(--duya-text-primary);
+    font-family: var(--duya-font-sans);
+    font-size: var(--duya-type-body-size);
+    line-height: var(--duya-type-body-leading);
+    outline: none;
+  }
+}

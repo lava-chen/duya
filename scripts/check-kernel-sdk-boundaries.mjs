@@ -24,7 +24,7 @@ for (const [name, expected] of [
     const { importedFiles } = ts.preProcessFile(readFileSync(resolve(directory, file), "utf8"), true, true);
     for (const { fileName } of importedFiles) {
       const packageLocal = fileName.startsWith(".") && resolve(directory, fileName).startsWith(directory + sep);
-      assert(packageLocal || fileName.startsWith("node:") || allowed.has(fileName), file + " imports " + fileName);
+      assert(packageLocal || fileName.startsWith("node:") || allowed.has(fileName) || (name === "client-sdk" && fileName === "@duya-ai/protocol/model-catalog"), file + " imports " + fileName);
     }
   }
   console.log(manifest.name + " dependencies: " + (expected.join(", ") || "(none)"));

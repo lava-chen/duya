@@ -1,8 +1,8 @@
 import type { JsonValue } from "@duya-ai/protocol";
 import type { ToolInvokeContext } from "../shared.js";
 import { subcallKey } from "./invoke-key.js";
+import { DEFAULT_IGNORED_DIRS } from "./scan-policy.js";
 
-const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "target", ".next"]);
 const PAGE_SIZE = 512;
 const MAX_CALLS = 800;
 const MAX_DIRECTORIES = 4096;
@@ -157,7 +157,7 @@ export async function walkWorkspaceFiles(root: string, invoke: ScanInvoke, confi
         }
         const path = `${dir.path === "/" ? "" : dir.path}/${name}`;
         const relative = dir.relative ? `${dir.relative}/${name}` : name;
-        if (entry.kind === "dir" && !IGNORED_DIRS.has(name) && (config.canDescend?.(relative, name, dir.relative) ?? true)) {
+        if (entry.kind === "dir" && !DEFAULT_IGNORED_DIRS.has(name) && (config.canDescend?.(relative, name, dir.relative) ?? true)) {
           subdirs.push({ path, relative });
         } else if (entry.kind === "file") {
           files.push({ path, relative, name, parent: dir.relative });

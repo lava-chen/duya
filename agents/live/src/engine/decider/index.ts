@@ -1,10 +1,18 @@
 import type { JsonValue } from "@duya-ai/protocol";
-import type {
-  ExecutionFence,
-  HudUpdateArgs,
-  SemanticActionArgs,
-  SessionScope,
-  WorldStateSnapshot,
+import {
+  DisplaySwitchArgsSchema,
+  OverlayAnnotationOpSchema,
+  OverlayShapeKindSchema,
+  PointerMotionProfileSchema,
+  StreamPhaseSchema,
+  VirtualCursorArgsSchema,
+  VirtualCursorStateSchema,
+  type ExecutionFence,
+  type HudUpdateArgs,
+  type RegionRect,
+  type SemanticActionArgs,
+  type SessionScope,
+  type WorldStateSnapshot,
 } from "../../protocol/index.js";
 import { classifySemanticIntent } from "../safety.js";
 import type { RealtimeToolCall } from "../realtime/types.js";
@@ -14,11 +22,68 @@ export type LocalReflexAction =
   | { readonly kind: "clear_ink" };
 
 export interface MappedDesktopToolCall {
-  readonly resource: "/ext/desktop/hud" | "/ext/desktop/semantic" | "/ext/desktop/sensitive";
-  readonly action: "update" | "execute";
+  readonly resource:
+    | "/ext/desktop/hud"
+    | "/ext/desktop/semantic"
+    | "/ext/desktop/sensitive"
+    | "/ext/desktop/display";
+  readonly action: "update" | "execute" | "switch" | "annotate" | "cursor";
   readonly args: JsonValue;
   readonly sideEffect: true;
   readonly escalatedReason?: string;
+}
+
+function parsePointTuple(value: unknown): [number, number] | undefined {
+  if (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    typeof value[0] === "number" &&
+    Number.isFinite(value[0]) &&
+    typeof value[1] === "number" &&
+    Number.isFinite(value[1])
+  ) {
+    return [Math.round(value[0]), Math.round(value[1])];
+  }
+  return undefined;
+}
+
+function parsePointList(value: unknown): Array<[number, number]> {
+  if (!Array.isArray(value)) return [];
+  const points: Array<[number, number]> = [];
+  for (const item of value) {
+    const pt = parsePointTuple(item);
+    if (pt) points.push(pt);
+  }
+  return points;
+}
+
+function parseBboxTuple(value: unknown): [number, number, number, number] | undefined {
+  if (
+    Array.isArray(value) &&
+    value.length === 4 &&
+    value.every((n) => typeof n === "number" && Number.isFinite(n))
+  ) {
+    return [
+      Math.round(value[0] as number),
+      Math.round(value[1] as number),
+      Math.round(value[2] as number),
+      Math.round(value[3] as number),
+    ];
+  }
+  return undefined;
+}
+
+function pointInAnyRegion(
+  point: readonly [number, number],
+  regions: readonly RegionRect[],
+): boolean {
+  return regions.some(
+    (r) =>
+      point[0] >= r.x &&
+      point[0] < r.x + r.w &&
+      point[1] >= r.y &&
+      point[1] < r.y + r.h,
+  );
 }
 
 /**
@@ -69,6 +134,74 @@ export function routeRealtimeToolCall(input: {
       resource: "/ext/desktop/hud",
       action: "update",
       args: hudArgs as unknown as JsonValue,
+      sideEffect: true,
+    };
+  }
+
+  if (call.name === "overlay_annotate") {
+    const phaseParsed = StreamPhaseSchema.safeParse(args.phase);
+    const shapeParsed = OverlayShapeKindSchema.safeParse(args.shape);
+    const rawAnnotation = {
+      annotation_id:
+        typeof args.annotation_id === "string" && args.annotation_id.length > 0
+          ? args.annotation_id
+          : call.id,
+      phase: phaseParsed.success ? phaseParsed.data : "ready",
+      shape: shapeParsed.success ? shapeParsed.data : "rect",
+      points: parsePointList(args.points),
+      ...(parseBboxTuple(args.bbox) ? { bbox: parseBboxTuple(args.bbox) } : {}),
+      ...(typeof args.label === "string" ? { label: args.label } : {}),
+      ...(typeof args.color_hex === "string" ? { color_hex: args.color_hex } : {}),
+      ...(typeof args.ttl_ms === "number" && Number.isFinite(args.ttl_ms) && args.ttl_ms >= 0
+        ? { ttl_ms: Math.round(args.ttl_ms) }
+        : {}),
+      dismissible: typeof args.dismissible === "boolean" ? args.dismissible : false,
+    };
+    const annotation = OverlayAnnotationOpSchema.parse(rawAnnotation);
+    return {
+      resource: "/ext/desktop/hud",
+      action: "annotate",
+      args: {
+        session_id: fence.session_id,
+        annotation,
+      } as unknown as JsonValue,
+      sideEffect: true,
+    };
+  }
+
+  if (call.name === "overlay_cursor") {
+    const stateParsed = VirtualCursorStateSchema.safeParse(args.state);
+    const cursorArgs = VirtualCursorArgsSchema.parse({
+      session_id: fence.session_id,
+      state: stateParsed.success ? stateParsed.data : "acting",
+      x: typeof args.x === "number" && Number.isFinite(args.x) ? args.x : 0,
+      y: typeof args.y === "number" && Number.isFinite(args.y) ? args.y : 0,
+      trail: parsePointList(args.trail),
+      visible: typeof args.visible === "boolean" ? args.visible : true,
+    });
+    return {
+      resource: "/ext/desktop/hud",
+      action: "cursor",
+      args: cursorArgs as unknown as JsonValue,
+      sideEffect: true,
+    };
+  }
+
+  if (call.name === "desktop_switch_display") {
+    const stitchedPoint = parsePointTuple(args.stitched_point);
+    const switchArgs = DisplaySwitchArgsSchema.parse({
+      session_id: fence.session_id,
+      ...(typeof args.display_id === "string" && args.display_id.length > 0
+        ? { display_id: args.display_id }
+        : {}),
+      ...(stitchedPoint && stitchedPoint[0] >= 0 && stitchedPoint[1] >= 0
+        ? { stitched_point: stitchedPoint }
+        : {}),
+    });
+    return {
+      resource: "/ext/desktop/display",
+      action: "switch",
+      args: switchArgs as unknown as JsonValue,
       sideEffect: true,
     };
   }
@@ -135,6 +268,36 @@ export function routeRealtimeToolCall(input: {
       };
       break;
     }
+    case "desktop_move_pointer": {
+      const targetPoint =
+        typeof args.x === "number" && typeof args.y === "number"
+          ? ([Math.round(args.x), Math.round(args.y)] as [number, number])
+          : parsePointTuple(args.target_point);
+      const motionParsed = PointerMotionProfileSchema.safeParse(args.motion);
+      semArgs = {
+        fence,
+        action: "move_pointer",
+        ...(targetPoint ? { target_point: targetPoint } : {}),
+        ...(motionParsed.success ? { motion: motionParsed.data } : {}),
+        ...(typeof args.display_id === "string" ? { display_id: args.display_id } : {}),
+      };
+      break;
+    }
+    case "desktop_drag": {
+      const fromPoint = parsePointTuple(args.from) ?? parsePointTuple(args.target_point);
+      const toPoint = parsePointTuple(args.to) ?? parsePointTuple(args.drag_end_point);
+      const motionParsed = PointerMotionProfileSchema.safeParse(args.motion);
+      semArgs = {
+        fence,
+        action: "drag",
+        ...(fromPoint ? { target_point: fromPoint } : {}),
+        ...(toPoint ? { drag_end_point: toPoint } : {}),
+        ...(typeof args.button === "string" ? { button: args.button } : {}),
+        ...(motionParsed.success ? { motion: motionParsed.data } : {}),
+        ...(typeof args.display_id === "string" ? { display_id: args.display_id } : {}),
+      };
+      break;
+    }
     default: {
       semArgs = { fence, action: "focus" };
       break;
@@ -156,6 +319,35 @@ export function routeRealtimeToolCall(input: {
         escalatedReason: verdict.reason,
       };
     }
+    if (semArgs.action === "drag") {
+      if (!semArgs.drag_end_point) {
+        return {
+          resource: "/ext/desktop/sensitive",
+          action: "execute",
+          args: semArgs as unknown as JsonValue,
+          sideEffect: true,
+          escalatedReason: "Drag end point is missing or unverified (fail-closed)",
+        };
+      }
+      const endVerdict = classifySemanticIntent({
+        scope,
+        snapshot: latestSnapshot,
+        action: {
+          ...semArgs,
+          target_element_id: undefined,
+          target_point: semArgs.drag_end_point,
+        },
+      });
+      if (endVerdict.level !== "safe") {
+        return {
+          resource: "/ext/desktop/sensitive",
+          action: "execute",
+          args: semArgs as unknown as JsonValue,
+          sideEffect: true,
+          escalatedReason: `Drag end point: ${endVerdict.reason}`,
+        };
+      }
+    }
   } else if (scope.allowed_regions.length === 0) {
     return {
       resource: "/ext/desktop/sensitive",
@@ -164,6 +356,21 @@ export function routeRealtimeToolCall(input: {
       sideEffect: true,
       escalatedReason: "No verified snapshot or region scope available",
     };
+  } else if (semArgs.action === "drag") {
+    if (
+      !semArgs.target_point ||
+      !semArgs.drag_end_point ||
+      !pointInAnyRegion(semArgs.target_point, scope.allowed_regions) ||
+      !pointInAnyRegion(semArgs.drag_end_point, scope.allowed_regions)
+    ) {
+      return {
+        resource: "/ext/desktop/sensitive",
+        action: "execute",
+        args: semArgs as unknown as JsonValue,
+        sideEffect: true,
+        escalatedReason: "Drag start or end point is unverified or outside allowed_regions",
+      };
+    }
   }
 
   return {

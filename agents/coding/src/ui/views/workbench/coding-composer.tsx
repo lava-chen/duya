@@ -13,7 +13,7 @@ export interface CodingComposerProps {
   contextMenu?: {
     theme?: string;
     attach?: () => void;
-    mcp?: {services: readonly HostMcpService[]; loading?: boolean; failed?: boolean; manage?: () => void};
+    mcp?: {attach?:(server:string)=>void; refresh?:()=>void; toggle?:(id:string,enabled:boolean)=>void; services: readonly HostMcpService[]; loading?: boolean; failed?: boolean; manage?: () => void};
   };
   structured?: {
     draft: MentionDraft;
@@ -82,7 +82,7 @@ export function CodingComposer({
     setView(undefined);setQuery("");
     if(restoreFocus)triggerButton.current?.focus();
   };
-  const openView=(next:"home"|"mcp")=>{setQuery("");setView(next);};
+  const openView=(next:"home"|"mcp")=>{if(next==="mcp")contextMenu?.mcp?.refresh?.();setQuery("");setView(next);};
   const history = useRef<{undo:MentionDraft[];redo:MentionDraft[]}>({undo:[],redo:[]});
   const edit = useRef<{start:number;end:number;type?:string} | undefined>(undefined);
   const wantedCursor = useRef<number | undefined>(undefined);
@@ -101,11 +101,11 @@ export function CodingComposer({
   const listLabel=zh?"命令和引用":"Commands and references";
   const loadingLabel=zh?"正在搜索…":"Searching…";
   const emptyLabel=zh?"没有匹配项":"No matches";
-  const serverRows=(contextMenu?.mcp?.services??[]).filter(server=>server.id.toLowerCase().includes(query.trim().toLowerCase()));
-  const pickable=serverRows.filter(server=>server.mounted&&server.enabled!==false);
+  const serverRows=(contextMenu?.mcp?.services??[]).filter(server=>((server.displayName??"")+" "+server.id).toLowerCase().includes(query.trim().toLowerCase()));
+  const pickable=serverRows.filter(server=>server.mounted&&!server.unavailable&&!server.sessionDisabled&&server.enabled!==false);
   const needle=query.trim().toLowerCase();
   const offerAttachment=Boolean(contextMenu?.attach)&&["attach","附加","附件"].some(name=>name.includes(needle));
-  const offerMcp=Boolean(contextMenu?.mcp)&&"mcp".includes(needle);
+  const offerMcp=Boolean(contextMenu?.mcp)&&["mcp","apps","应用"].some(name=>name.includes(needle));
   const updateDraft = (next:MentionDraft) => {
     if (!structured) return;
     if (draft.text===next.text && draft.mentions===next.mentions) return;
@@ -137,7 +137,7 @@ export function CodingComposer({
     if(fromMenu)closeMenu();
     else palette.dismiss();
   };
-  const selectServer=(id:string)=>select({kind:"mention",candidate:{label:id,target:{kind:"mcp_server",id}}});
+  const selectServer=(id:string)=>select({kind:"mention",candidate:{label:serverRows.find(row=>row.id===id)?.displayName??id,target:{kind:"mcp_server",id}}});
   useLayoutEffect(()=>{
     const element=textarea.current;
     if(!element||!structured) return;
@@ -343,7 +343,7 @@ export function CodingComposer({
             }}>
               {view==="mcp" && <button type="button" className="duya-icon-button" aria-label={zh?"返回上下文":"Back to context"} onClick={()=>openView("home")}><Icon name="back" size="sm"/></button>}
               <input key={view} ref={setSearchField} value={query} onChange={event=>setQuery(event.currentTarget.value)}
-                placeholder={view==="mcp"?(zh?"搜索 MCP…":"Search MCP…"):(zh?"搜索命令、技能和上下文…":"Search commands, skills, and context…")}
+                placeholder={view==="mcp"?(zh?"搜索应用和 MCP…":"Search apps and MCP…"):(zh?"搜索命令、技能和上下文…":"Search commands, skills, and context…")}
                 aria-label={view==="mcp"?(zh?"搜索 MCP":"Search MCP"):(zh?"搜索上下文":"Search context")}
                 aria-controls={view==="home"?palette.id:undefined}
                 aria-activedescendant={view==="home"&&palette.items.length?`${palette.id}-${palette.selected}`:undefined}/>
@@ -360,19 +360,29 @@ export function CodingComposer({
                   {offerAttachment&&
                     <ComposerPaletteRow icon="attach" title={zh?"附加":"Attach"} onClick={()=>{closeMenu();contextMenu?.attach?.();}}/>}
                   {offerMcp&&
-                    <ComposerPaletteRow icon="plugin" title="MCP" end={<Icon name="chevron" size="sm"/>} onClick={()=>openView("mcp")}/>}
+                    <ComposerPaletteRow icon="plugin" title={zh?"应用和 MCP":"Apps and MCP"} end={<Icon name="chevron" size="sm"/>} onClick={()=>openView("mcp")}/>}
                 </>}
               </>:<>
                 {contextMenu?.mcp?.loading&&<div className="duya-menu-section" role="status">{loadingLabel}</div>}
                 {contextMenu?.mcp?.failed&&<div className="duya-menu-section" role="alert">{zh?"无法读取 MCP 服务":"Could not load MCP services"}</div>}
                 {!contextMenu?.mcp?.loading&&!contextMenu?.mcp?.failed&&!serverRows.length&&
                   <div className="duya-menu-section" role="status">{emptyLabel}</div>}
-                {serverRows.map(server=><ComposerPaletteRow key={server.id} icon="plugin" title={server.id}
-                  description={server.enabled===false?(zh?"已停用":"Disabled"):!server.mounted?(zh?"未挂载":"Not mounted"):
+                {serverRows.map(server=><React.Fragment key={server.id}><ComposerPaletteRow icon="plugin" title={server.displayName??server.id}
+                  description={server.unavailable?(zh?"当前会话无权限":"Unavailable in this chat"):server.sessionDisabled?(zh?"本会话已关闭":"Off in this chat"):server.enabled===false?(zh?"已停用":"Disabled"):!server.mounted?(zh?"未挂载":"Not mounted"):
                     (zh?`已挂载 · ${server.toolNames.length} 个工具`:`Mounted · ${server.toolNames.length} ${server.toolNames.length===1?"tool":"tools"}`)}
-                  disabled={!server.mounted||server.enabled===false} selected={pickable[mcpIndex]?.id===server.id}
-                  end={server.mounted&&server.enabled!==false?(zh?"添加引用":"Add reference"):undefined}
-                  onClick={()=>selectServer(server.id)} />)}
+                  disabled={!server.mounted||server.unavailable||server.sessionDisabled||server.enabled===false} selected={pickable[mcpIndex]?.id===server.id}
+                  end={server.mounted&&!server.unavailable&&!server.sessionDisabled&&server.enabled!==false?(zh?"添加引用":"Add reference"):undefined}
+                  onClick={()=>selectServer(server.id)} />
+                  {server.unavailable&&server.id.startsWith("duya-connection-")&&contextMenu?.mcp?.attach&&
+                    <button type="button" className="duya-menu-trigger" onClick={()=>contextMenu.mcp?.attach?.(server.id)}>
+                      {zh?"添加到此会话":"Add to this chat"}
+                    </button>}
+                  {server.mounted&&!server.unavailable&&contextMenu?.mcp?.toggle&&
+                    <label className="duya-menu-section"><input type="checkbox" role="switch"
+                      aria-label={(zh?"本会话使用 ":"Use in this chat ")+(server.displayName??server.id)}
+                      checked={!server.sessionDisabled} onChange={event=>contextMenu.mcp?.toggle?.(server.id,event.target.checked)} />
+                      {zh?"在本会话使用":"Use in this chat"}</label>}
+                  </React.Fragment>)}
               </>}
             </div>
           </>:<ComposerPalette palette={palette} onSelect={select} label={listLabel} loadingLabel={loadingLabel}

@@ -14,16 +14,19 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::backend::{GuardState, PlatformBackend};
+use crate::ax_tree::compute_ui_tree_diff;
+use crate::backend::{GuardState, PlatformBackend, UiTreeSnapshot};
 use crate::frame_ring::{
     CursorHistoryRing, FrameRing, THUMB_LEN, crop_cursor_224_jpeg_base64, diff_ratio,
     encode_jpeg_base64,
 };
 use crate::protocol::{
     CaptureFrameBundleResponse, CursorTick, DataChannelClientMessage, DataChannelServerMessage,
-    FrameDeltaEvent, PreemptionReason, RawVisualFrameEvent, VisualEncoding,
+    FrameDeltaEvent, PreemptionReason, RawVisualFrameEvent, StitchLayout, UiTreeDiff,
+    VisualEncoding,
 };
 use crate::session::SessionManager;
+use crate::stitch::stitch_displays;
 use crate::visual::{
     cursor_local, encode, geometry, map_to_logical, matching_display, select_encoding,
 };
@@ -81,6 +84,7 @@ pub struct DataChannelServer {
     sessions: Arc<SessionManager>,
     frame_ring: Arc<Mutex<FrameRing>>,
     cursor_history: Arc<Mutex<CursorHistoryRing>>,
+    last_stitch_layout: Arc<Mutex<Option<StitchLayout>>>,
 }
 
 impl DataChannelServer {
@@ -97,7 +101,17 @@ impl DataChannelServer {
             sessions,
             frame_ring,
             cursor_history,
+            last_stitch_layout: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn with_stitch_layout(mut self, layout: Arc<Mutex<Option<StitchLayout>>>) -> Self {
+        self.last_stitch_layout = layout;
+        self
+    }
+
+    pub fn last_stitch_layout(&self) -> &Arc<Mutex<Option<StitchLayout>>> {
+        &self.last_stitch_layout
     }
 
     pub async fn serve_stream<S>(self: Arc<Self>, stream: S, shutdown: CancellationToken)
@@ -180,6 +194,8 @@ impl DataChannelServer {
             max_edge_px,
             encodings,
             display_id,
+            stitch_monitors,
+            include_ui_tree_diff,
         }) = serde_json::from_str::<DataChannelClientMessage>(line.trim())
         else {
             let _ = out_tx.try_send(DataChannelServerMessage::Error {
@@ -233,11 +249,16 @@ impl DataChannelServer {
             return;
         }
 
-        let effective_fps = max_fps.unwrap_or(DEFAULT_DATA_CHANNEL_FPS).clamp(0.2, 15.0);
+        let effective_fps = max_fps.unwrap_or(DEFAULT_DATA_CHANNEL_FPS).clamp(0.2, 30.0);
         let effective_threshold = diff_threshold
             .unwrap_or(DEFAULT_DIFF_THRESHOLD)
             .clamp(0.0, 1.0);
         let effective_max_edge = max_edge_px.unwrap_or(DEFAULT_MAX_EDGE_PX).clamp(64, 1024);
+        let want_stitch = stitch_monitors == Some(true);
+        let want_ui_diff = include_ui_tree_diff == Some(true);
+
+        let mut preempt_rx = self.guard.subscribe_preempt();
+        let mut nack_rx = self.guard.subscribe_nack();
 
         let _ = writer_admission.set((session_id.clone(), stream_token.clone()));
         let _ = out_tx.try_send(DataChannelServerMessage::Ready {
@@ -246,13 +267,14 @@ impl DataChannelServer {
             encoding: encodings.map(|_| codec),
         });
 
-        let mut preempt_rx = self.guard.subscribe_preempt();
-        let tick_ms = (1000.0 / effective_fps).round().max(66.0) as u64;
+        let tick_ms = (1000.0 / effective_fps).round().max(33.0) as u64;
         let mut frame_interval = tokio::time::interval(Duration::from_millis(tick_ms));
         frame_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut last_sent_thumb: Option<VisualBaseline> = None;
         let mut last_sent_at = Instant::now() - HEARTBEAT_IDLE_INTERVAL;
+        let mut last_display_gen: u64 = 0;
+        let mut last_ui_tree: Option<UiTreeSnapshot> = None;
 
         loop {
             line.clear();
@@ -271,12 +293,28 @@ impl DataChannelServer {
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
+                nack = nack_rx.recv() => {
+                    match nack {
+                        Ok(ev) => {
+                            if out_tx.try_send(DataChannelServerMessage::ActionNack(ev)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
                 _ = frame_interval.tick() => {
                     if !self
                         .sessions
                         .validate_stream_token(&session_id, &stream_token, SessionManager::now_ms())
                         .await
                     {
+                        while let Ok(ev) = nack_rx.try_recv() {
+                            if out_tx.try_send(DataChannelServerMessage::ActionNack(ev)).is_err() {
+                                break;
+                            }
+                        }
                         let _ = out_tx.try_send(DataChannelServerMessage::Error {
                             code: "SESSION_EXPIRED".into(),
                             message: "session expired or released".into(),
@@ -286,18 +324,27 @@ impl DataChannelServer {
 
                     // Keep a slot reserved for control/closure status. Dropping an observation is safe.
                     if out_tx.capacity() <= 1 { continue; }
-                    if let Some(delta) = self
+                    let (delta, ui_diff) = self
                         .sample_frame_delta(
                             &mut last_sent_thumb,
                             &mut last_sent_at,
+                            &mut last_display_gen,
+                            &mut last_ui_tree,
                             effective_threshold,
                             effective_max_edge,
                             display_id.as_deref(),
                             codec,
+                            want_stitch,
+                            want_ui_diff,
                         )
-                        .await
-                    {
+                        .await;
+                    if let Some(delta) = delta {
                         let _ = out_tx.try_send(delta);
+                    }
+                    if let Some(diff) = ui_diff
+                        && out_tx.capacity() > 1
+                    {
+                        let _ = out_tx.try_send(DataChannelServerMessage::UiTreeDelta(diff));
                     }
                 }
                 read_res = reader.read_line(&mut line) => {
@@ -364,36 +411,101 @@ impl DataChannelServer {
         let _ = writer_task.await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn sample_frame_delta(
         &self,
         last_sent_thumb: &mut Option<VisualBaseline>,
         last_sent_at: &mut Instant,
+        last_display_gen: &mut u64,
+        last_ui_tree: &mut Option<UiTreeSnapshot>,
         diff_threshold: f32,
         max_edge_px: u32,
         display_id: Option<&str>,
         codec: VisualEncoding,
-    ) -> Option<DataChannelServerMessage> {
-        let frame = self.backend.capture_frame(display_id).await.ok()?;
-        if display_id.is_some_and(|requested| requested != frame.display_id) {
-            return None;
-        }
+        want_stitch: bool,
+        want_ui_diff: bool,
+    ) -> (Option<DataChannelServerMessage>, Option<UiTreeDiff>) {
         let displays = self.backend.list_displays().await.unwrap_or_default();
-        let ui = self.backend.inspect_ui_tree(16).await.ok();
-        let display = matching_display(&frame, &displays);
-        let (logical_size, scale_factor) = display
-            .map(|d| (d.logical_size, d.scale_factor))
-            .unwrap_or(([frame.width, frame.height], 1.0));
-        let geo = display.map(|d| geometry(&frame, d, [frame.width, frame.height]));
-        let native_cursor = geo.as_ref().and_then(|g| {
-            self.backend
-                .frame_cursor_pixel(&frame)
-                .and_then(|xy| map_to_logical(g, xy, g.capture_size))
-        });
-        let cursor_xy = native_cursor.or_else(|| {
-            ui.as_ref()
-                .and_then(|u| u.cursor_logical_xy)
-                .filter(|xy| display.is_some_and(|d| cursor_local(d, *xy).is_some()))
-        });
+        let display_gen = self.guard.current_display_gen();
+        let ui = self
+            .backend
+            .inspect_ui_tree(if want_ui_diff { 128 } else { 16 })
+            .await
+            .ok();
+
+        let ui_diff = if want_ui_diff && let Some(curr) = ui.as_ref() {
+            let diff = match last_ui_tree.as_ref() {
+                Some(prev)
+                    if prev.ui_epoch != curr.ui_epoch
+                        || prev.active_app_id != curr.active_app_id
+                        || prev.active_window_title != curr.active_window_title
+                        || prev.elements != curr.elements =>
+                {
+                    Some(compute_ui_tree_diff(prev, curr, None))
+                }
+                _ => None,
+            };
+            *last_ui_tree = Some(curr.clone());
+            diff
+        } else {
+            None
+        };
+
+        let (frame, stitch_layout, geo, logical_size, scale_factor, cursor_xy) =
+            if want_stitch && displays.len() >= 2 {
+                let Ok(frames) = self.backend.capture_all_displays().await else {
+                    return (None, ui_diff);
+                };
+                if frames.is_empty() {
+                    return (None, ui_diff);
+                }
+                let active_id = self
+                    .sessions
+                    .active_display_id()
+                    .await
+                    .filter(|id| displays.iter().any(|d| &d.display_id == id))
+                    .or_else(|| displays.iter().find(|d| d.primary).map(|d| d.display_id.clone()))
+                    .unwrap_or_else(|| displays[0].display_id.clone());
+                let Ok((stitched, layout)) =
+                    stitch_displays(&frames, &displays, &active_id, display_gen, max_edge_px)
+                else {
+                    return (None, ui_diff);
+                };
+                *self.last_stitch_layout.lock().await = Some(layout.clone());
+                let active_disp = displays.iter().find(|d| d.display_id == active_id);
+                let (ls, sf) = active_disp
+                    .map(|d| (d.logical_size, d.scale_factor))
+                    .unwrap_or(([stitched.width, stitched.height], 1.0));
+                let cursor_xy = ui
+                    .as_ref()
+                    .and_then(|u| u.cursor_logical_xy)
+                    .filter(|xy| active_disp.is_some_and(|d| cursor_local(d, *xy).is_some()));
+                (stitched, Some(layout), None, ls, sf, cursor_xy)
+            } else {
+                let Ok(frame) = self.backend.capture_frame(display_id).await else {
+                    return (None, ui_diff);
+                };
+                if display_id.is_some_and(|requested| requested != frame.display_id) {
+                    return (None, ui_diff);
+                }
+                let display = matching_display(&frame, &displays);
+                let (ls, sf) = display
+                    .map(|d| (d.logical_size, d.scale_factor))
+                    .unwrap_or(([frame.width, frame.height], 1.0));
+                let geo = display.map(|d| geometry(&frame, d, [frame.width, frame.height]));
+                let native_cursor = geo.as_ref().and_then(|g| {
+                    self.backend
+                        .frame_cursor_pixel(&frame)
+                        .and_then(|xy| map_to_logical(g, xy, g.capture_size))
+                });
+                let cursor_xy = native_cursor.or_else(|| {
+                    ui.as_ref()
+                        .and_then(|u| u.cursor_logical_xy)
+                        .filter(|xy| display.is_some_and(|d| cursor_local(d, *xy).is_some()))
+                });
+                (frame, None, geo, ls, sf, cursor_xy)
+            };
+
         if let Some([cx, cy]) = cursor_xy {
             self.cursor_history.lock().await.push_for(
                 &frame.display_id,
@@ -417,21 +529,26 @@ impl DataChannelServer {
         let cursor_changed = last_sent_thumb
             .as_ref()
             .is_some_and(|(_, _, previous)| *previous != cursor_xy);
+        let display_gen_changed = *last_display_gen != display_gen;
         if computed_diff < diff_threshold
             && !cursor_changed
+            && !display_gen_changed
             && last_sent_at.elapsed() < HEARTBEAT_IDLE_INTERVAL
         {
-            return None;
+            return (None, ui_diff);
         }
-        let (pixel_size, payload) = encode(&slot.frame, codec, max_edge_px).ok()?;
+        let Ok((pixel_size, payload)) = encode(&slot.frame, codec, max_edge_px) else {
+            return (None, ui_diff);
+        };
         let geometry = geo.map(|mut g| {
             g.encoded_size = pixel_size;
             g
         });
         *last_sent_thumb = Some((slot.frame.display_id.clone(), slot.thumb_luma, cursor_xy));
         *last_sent_at = Instant::now();
+        *last_display_gen = display_gen;
 
-        match codec {
+        let frame_msg = match codec {
             VisualEncoding::Jpeg => Some(DataChannelServerMessage::FrameDelta(FrameDeltaEvent {
                 frame_seq: slot.frame_seq,
                 captured_at_us: slot.frame.captured_at_us,
@@ -441,6 +558,8 @@ impl DataChannelServer {
                 cursor_logical_xy: cursor_xy,
                 active_app_id: ui.and_then(|u| u.active_app_id),
                 geometry,
+                display_gen: Some(display_gen),
+                stitch_layout,
                 jpeg_base64: payload,
             })),
             VisualEncoding::Rgba8 => Some(DataChannelServerMessage::RawVisualFrame(
@@ -452,10 +571,13 @@ impl DataChannelServer {
                     diff_ratio: computed_diff,
                     geometry,
                     cursor_logical_xy: cursor_xy,
+                    display_gen: Some(display_gen),
+                    stitch_layout,
                 },
             )),
             VisualEncoding::H264 => None,
-        }
+        };
+        (frame_msg, ui_diff)
     }
 
     async fn build_frame_bundle(

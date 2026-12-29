@@ -3,6 +3,7 @@ import { readFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { registerHostIpc } from "./ipc";
 import { createKernelHost } from "./kernel-host";
+import { desktopLocalHarnesses } from "./local-harnesses";
 import { desktopPluginServices } from "./memory-service";
 import { installMenu } from "./menu";
 import { desktopRemoteMcp } from "./remote-mcp";
@@ -33,8 +34,9 @@ function privateAppOptIn() {
   } catch { return undefined; }
 }
 const kernel = createKernelHost(binary, privateAppOptIn());
+const localHarnesses = desktopLocalHarnesses(kernel);
 const remoteMcp = desktopRemoteMcp(kernel);
-const services = desktopPluginServices(kernel);
+const services = desktopPluginServices(kernel, remoteMcp);
 let window: BrowserWindow | undefined;
 let quitting = false;
 
@@ -48,7 +50,7 @@ else {
   app.on("second-instance", () => { if (app.isReady()) show(); });
   void app.whenReady().then(() => {
     installMenu();
-    registerHostIpc(() => window, kernel, remoteMcp, services);
+    registerHostIpc(() => window, kernel, remoteMcp, services, localHarnesses);
     services.start();
     show();
     app.on("activate", show);

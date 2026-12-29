@@ -265,27 +265,59 @@ export function loadModelProfiles(dataDir: string): RegisteredModelProfile[] {
   ];
 }
 
+// Validated by (mtimeMs, size, ino) so repeated lookups avoid re-reading and re-parsing mcp.json.
+const mcpServersCache = new Map<
+  string,
+  { mtimeMs: number; size: number; ino: number; servers: McpRuntimeServerSpec[] }
+>();
+
 /**
  * Loads user-level MCP server declarations from `<dataDir>/mcp.json` if present.
  * Returns `[]` when no user MCP config exists.
  */
 export function loadMcpServers(dataDir: string): McpRuntimeServerSpec[] {
   const mcpPath = path.join(dataDir, "mcp.json");
-  if (!fs.existsSync(mcpPath)) return [];
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(mcpPath);
+  } catch {
+    mcpServersCache.delete(mcpPath);
+    return [];
+  }
+  const cached = mcpServersCache.get(mcpPath);
+  if (
+    cached &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.size === stat.size &&
+    cached.ino === stat.ino
+  ) {
+    return structuredClone(cached.servers);
+  }
   try {
     const raw = JSON.parse(fs.readFileSync(mcpPath, "utf8")) as
       | McpServerConfig[]
       | { servers?: McpServerConfig[] };
     const list = Array.isArray(raw) ? raw : raw?.servers;
-    if (!Array.isArray(list)) return [];
-    return list
+    if (!Array.isArray(list)) {
+      mcpServersCache.delete(mcpPath);
+      return [];
+    }
+    const stored: McpRuntimeServerSpec[] = list
       .filter((item): item is McpServerConfig => Boolean(item && typeof item.id === "string"))
       .map((item) => ({
         ...item,
         origin: item.origin ?? { kind: "user", sourcePath: mcpPath },
         enabled: item.enabled ?? true,
       }));
+    mcpServersCache.set(mcpPath, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      ino: stat.ino,
+      servers: stored,
+    });
+    return structuredClone(stored);
   } catch {
+    mcpServersCache.delete(mcpPath);
     return [];
   }
 }

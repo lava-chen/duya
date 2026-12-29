@@ -1,6 +1,7 @@
 import { isModelStreamDelta, type ModelCompleteRequest, type ModelCompleteResponse, type ModelStreamDelta } from "@duya/ai/schema";
 import type { JsonValue } from "@duya-ai/protocol";
 import { invokeModelWithRetry } from "@duya/ai/model-call";
+import { createStreamWatchdog, type StreamResumeGuard } from "@duya/ai/stream-timeout";
 import type { RuntimeHandle } from "../extensions/types.js";
 import { requirePinnedModelGrant } from "../subagents/model-profile.js";
 import type { CodingControlState, CommonControlState } from "../../protocol.js";
@@ -56,6 +57,12 @@ export interface InvokeModelOptions {
   emitDeltas?: boolean;
   /** Abort streaming replies that collapse into repetitive loops. Default: true when streaming. */
   detectReplyLoop?: boolean;
+  /** Abort if the first streamed delta does not arrive within this duration (ms). */
+  firstEventTimeoutMs?: number;
+  /** Abort if no streamed delta arrives for this duration after the first event (ms). */
+  streamIdleTimeoutMs?: number;
+  /** Optional OS sleep/wake resume guard to abort stalled streams after resume. */
+  resumeGuard?: StreamResumeGuard;
   /** Provider billing may have occurred before the Kernel observed a disconnect. */
   requireReconciliation?: boolean;
 }
@@ -99,8 +106,22 @@ export async function invokeModel<TControl extends CommonControlState & Pick<Cod
     const loopGuard = detectReplyLoop ? new LLMReplyLoopGuard() : undefined;
     const loopController = detectReplyLoop ? new AbortController() : undefined;
     let loopTrip: LLMReplyLoopTrip | undefined;
-    const signals: AbortSignal[] = [rt.abortSignal];
-    if (options.signal) signals.push(options.signal);
+    const hasWatchdog =
+      (options.firstEventTimeoutMs !== undefined && options.firstEventTimeoutMs > 0) ||
+      (options.streamIdleTimeoutMs !== undefined && options.streamIdleTimeoutMs > 0) ||
+      options.resumeGuard !== undefined;
+    const callerSignal = options.signal
+      ? AbortSignal.any([rt.abortSignal, options.signal])
+      : rt.abortSignal;
+    const watchdog = hasWatchdog
+      ? createStreamWatchdog({
+          ...(options.firstEventTimeoutMs !== undefined ? { firstEventTimeoutMs: options.firstEventTimeoutMs } : {}),
+          ...(options.streamIdleTimeoutMs !== undefined ? { idleTimeoutMs: options.streamIdleTimeoutMs } : {}),
+          ...(options.resumeGuard !== undefined ? { resumeGuard: options.resumeGuard } : {}),
+          signal: callerSignal,
+        })
+      : undefined;
+    const signals: AbortSignal[] = watchdog ? [watchdog.signal] : [callerSignal];
     if (loopController) signals.push(loopController.signal);
     const combinedSignal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
 
@@ -139,9 +160,11 @@ export async function invokeModel<TControl extends CommonControlState & Pick<Cod
           signal: combinedSignal,
           onStart: (callId) => {
             currentCallId = callId;
+            // Do not call watchdog.markEvent() here so firstEventTimeoutMs waits for the first streamed delta.
             options.onStart?.(callId);
           },
           onDelta: (data, chunkIndex) => {
+            watchdog?.markEvent();
             if (loopGuard && isModelStreamDelta(data)) {
               const trip = loopGuard.feed(data);
               if (trip && !loopTrip) {
@@ -176,15 +199,20 @@ export async function invokeModel<TControl extends CommonControlState & Pick<Cod
           },
         },
       );
+      const timeoutError = watchdog?.getTimeoutError();
+      if (timeoutError) throw timeoutError;
       if (loopTrip) throw new ReplyLoopError(loopTrip);
       return {
         callId: reply.call_id,
         response: reply.output as unknown as ModelCompleteResponse,
       };
     } catch (err) {
+      const timeoutError = watchdog?.getTimeoutError();
+      if (timeoutError) throw timeoutError;
       if (loopTrip) throw new ReplyLoopError(loopTrip);
       throw err;
     } finally {
+      watchdog?.dispose();
       flushPending();
     }
   }, options);

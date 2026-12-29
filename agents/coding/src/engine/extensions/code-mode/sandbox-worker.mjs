@@ -19,6 +19,11 @@ const PROGRAM = `(function(runRpc, sendLog, sendDone, sendFailure, code) {
     search: (...args) => rpc("search", args),
     describe: (...args) => rpc("describe", args),
     call: (...args) => rpc("call", args),
+    store: Object.freeze({
+      get: (key) => rpc("store_get", [key]),
+      set: (key, value, desc) => rpc("store_set", desc === undefined ? [key, value] : [key, value, desc]),
+      list: () => rpc("store_list", []),
+    }),
   });
   const console = Object.freeze({log: (...args) => {
     let line = "";

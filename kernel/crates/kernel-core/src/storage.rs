@@ -487,6 +487,13 @@ pub trait KernelStorage: Send + Sync {
         now_ms: TimestampMs,
     ) -> Result<Vec<CapabilityGrant>, KernelError>;
 
+    /// Drains journal events committed for `actor_id` since the last drain.
+    /// Returns `None` if unsupported or if the in-memory buffer overflowed.
+    fn drain_committed_journal(&self, actor_id: &str) -> Option<Vec<JournalEvent>> {
+        let _ = actor_id;
+        None
+    }
+
     fn read_journal(
         &self,
         actor_id: &str,

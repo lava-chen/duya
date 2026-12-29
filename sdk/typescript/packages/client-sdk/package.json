@@ -26,13 +26,16 @@
     "ws.d.ts",
     "README.md",
     "app.mjs",
-    "app.d.ts"
+    "app.d.ts",
+    "models.mjs",
+    "models.d.ts"
   ],
   "exports": {
     ".": {
       "types": "./index.d.ts",
       "import": "./index.mjs"
     },
+    "./models": { "types": "./models.d.ts", "import": "./models.mjs" },
     "./ws": {
       "types": "./ws.d.ts",
       "import": "./ws.mjs"

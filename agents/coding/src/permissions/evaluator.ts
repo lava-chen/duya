@@ -24,8 +24,6 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   "view_image",
   "grep",
   "glob",
-  "git_status",
-  "git_diff",
   "conversation_history",
   "todo_write",
   "ask_user",

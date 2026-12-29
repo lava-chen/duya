@@ -797,4 +797,67 @@ describe("provider-calibrated reassembly", () => {
     expect(stripped[0]).toBe(messages[0]);
     expect(stripped[1]!.content).toEqual([{ type: "text", text: "hello" }]);
   });
+
+  it("retries compaction once with fallbackModelProfile (:fb slot) on retryable degradation, and skips on content policy or same profile", async () => {
+    const calls: Array<{ resource: string; slot?: string }> = [];
+    const mock = createMockRuntime(baseState(), {
+      onInvoke: async (resource) => {
+        const lastReq = mock.commits
+          .flatMap((c) => c.appendEntries ?? [])
+          .filter((e) => e.kind === "coding.model_request")
+          .at(-1)?.data as { slot?: string } | undefined;
+        calls.push({ resource, slot: lastReq?.slot });
+        if (resource === "/models/default") {
+          throw new Error("upstream 503 overloaded");
+        }
+        return {
+          call_id: "summary-fb",
+          output: { content: [{ type: "text", text: "Goal: recovered via fallback model." }], stopReason: "end_turn" },
+        };
+      },
+    });
+    const fallbackPolicy: CodingCompactionPolicy = { ...policy, fallbackModelProfile: "backup" };
+    expect(resolveCompactionPolicy(fallbackPolicy).fallbackModelProfile).toBe("backup");
+    const chosen = chooseCompactionFit(mock.getState(), entries, { cutIndex: 1, policy: fallbackPolicy, projection, fit });
+    const installedId = await runEpochCompaction(mock.rt, entries, chosen!);
+    expect(installedId).toBeTruthy();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.resource).toBe("/models/default");
+    expect(calls[1]!.resource).toBe("/models/backup");
+    expect(calls[1]!.slot).toMatch(/:fb$/);
+    const data = mock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
+    expect(data.degraded).toBeUndefined();
+    expect(data.format).toBe("structured/v1");
+    expect(data.summary).toContain("recovered via fallback model");
+
+    // Content policy errors must NOT trigger fallback.
+    const policyCalls: string[] = [];
+    const policyMock = createMockRuntime(baseState(), {
+      onInvoke: async (resource) => {
+        policyCalls.push(resource);
+        throw new Error("Request blocked by content_policy violation");
+      },
+    });
+    const policyChosen = chooseCompactionFit(policyMock.getState(), entries, {
+      cutIndex: 1, policy, projection, fit, fallbackModelProfile: "backup",
+    });
+    await runEpochCompaction(policyMock.rt, entries, policyChosen!);
+    expect(policyCalls).toEqual(["/models/default"]);
+    const policyEntry = policyMock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
+    expect(policyEntry.degraded).toBe(true);
+
+    // Same profile as primary must NOT retry.
+    const sameCalls: string[] = [];
+    const sameMock = createMockRuntime(baseState(), {
+      onInvoke: async (resource) => {
+        sameCalls.push(resource);
+        throw new Error("upstream 503 overloaded");
+      },
+    });
+    const sameChosen = chooseCompactionFit(sameMock.getState(), entries, {
+      cutIndex: 1, policy, projection, fit, fallbackModelProfile: "default",
+    });
+    await runEpochCompaction(sameMock.rt, entries, sameChosen!);
+    expect(sameCalls).toEqual(["/models/default"]);
+  });
 });

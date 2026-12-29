@@ -41,6 +41,7 @@ const browserHostDependencies = new Set([
   "@duya/ui/agent",
   "@duya/ui/styles.css",
   "@duya-ai/client-sdk/ws",
+  "@duya-ai/client-sdk/models", // Read-only Host catalog, browser-safe.
   "@duya/ai/catalog/builtin", // Model metadata only; no adapters, auth, or Node runtime.
   "@duya/plugin",
   "@duya/plugin/session",

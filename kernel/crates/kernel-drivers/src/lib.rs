@@ -10,6 +10,7 @@ pub mod process;
 pub mod provider;
 pub mod sandbox;
 pub mod secrets;
+pub mod shell_snapshot;
 
 use std::sync::Arc;
 
@@ -59,7 +60,7 @@ pub struct DispatchContext {
     /// Resolved Environment handle when the actor has an `EnvironmentBinding`.
     pub environment: Option<Arc<dyn Environment>>,
     /// Per-invocation compiled security policy (RFC 0001).
-    pub effective_policy: Option<EffectivePolicy>,
+    pub effective_policy: Option<Arc<EffectivePolicy>>,
 }
 
 /// Top-level dispatcher combining built-in drivers and dynamically mounted providers.

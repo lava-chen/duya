@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import type { SessionPort } from "@duya/plugin/session";
 import { PdfAttachmentCard, tablePreview } from "./document-attachment-card";
-import { Button, Dialog, Icon, Menu, MenuItem, MenuSeparator, type IconName } from "@duya/ui/primitives";
+import { Button, Dialog, Icon, IconButton, ImageLightbox, Menu, MenuItem, MenuSeparator, type IconName } from "@duya/ui/primitives";
 import { createPortal } from "react-dom";
 import styles from "./artifact-reference.module.css";
 
@@ -126,6 +126,7 @@ function ArtifactCard({ read, actorId, entryId, path, label, inlineImage, zh, st
   const [load,setLoad] = useState(Boolean(autoLoad || inlineImage && /\.(png|jpe?g|svg|webp)$/i.test(path)));
   const [data,setData] = useState<{url: string; format: Format; sample?: string; pdf?: File}>();
   const [failed,setFailed] = useState(false);
+  const [lightboxOpen,setLightboxOpen] = useState(false);
   useEffect(() => {
     if (!load) return;
     const abort = new AbortController();
@@ -145,6 +146,45 @@ function ArtifactCard({ read, actorId, entryId, path, label, inlineImage, zh, st
   const ext = filename.split(".").at(-1);
   const detail = ext && ext !== filename ? (/^tex$/i.test(ext) ? (zh ? "LaTeX 文档" : "LaTeX document") : ext.toUpperCase())
     : (zh ? "文件" : "File");
+  if (inlineImage && data?.format.type === "image") {
+    const title = label || filename;
+    return <span className={styles.inlineImage} data-duya-artifact="image">
+      {label && <span className={styles.inlineImageCaption}>{label}</span>}
+      <span className={styles.inlineImageFrame}>
+        <img
+          src={data.url}
+          alt={title}
+          loading="lazy"
+          className={styles.inlineImageImg}
+          onClick={() => setLightboxOpen(true)}
+        />
+        <span className={styles.inlineImageActions}>
+          <IconButton
+            icon="maximize"
+            label={zh ? `放大 ${title}` : `Expand ${title}`}
+            onClick={() => setLightboxOpen(true)}
+          />
+          <a
+            href={data.url}
+            download={filename}
+            className={styles.inlineImageActionLink}
+            aria-label={zh ? `下载 ${filename}` : `Download ${filename}`}
+          >
+            <Icon name="arrowDown" size="sm" />
+          </a>
+        </span>
+      </span>
+      {lightboxOpen && createPortal(
+        <ImageLightbox
+          src={data.url}
+          alt={title}
+          onClose={() => setLightboxOpen(false)}
+          closeLabel={zh ? "关闭预览" : "Close preview"}
+        />,
+        document.body,
+      )}
+    </span>;
+  }
   return <span className={styles.card} data-block={standalone || undefined} data-duya-artifact={data?.format.type ?? "reference"}>
     {!inlineImage && <span className={styles.header}>
       <span className={styles.fileGlyph}><Icon name="file" /></span>
@@ -159,7 +199,7 @@ function ArtifactCard({ read, actorId, entryId, path, label, inlineImage, zh, st
       : !load ? (inlineImage ? <button type="button" onClick={() => setLoad(true)}>{zh ? "打开产物" : "Open artifact"}</button> : null)
       : !data ? <span role="status">{zh ? "读取中…" : "Loading…"}</span>
       : <>
-          {data.format.type === "image" && <img src={data.url} alt={label || filename} loading="lazy" />}
+          {data.format.type === "image" && <img src={data.url} alt={label || filename} loading="lazy" className={styles.cardImage} />}
           {data.format.type === "video" && <video aria-label={label || filename} src={data.url} controls playsInline preload="metadata" />}
           {data.format.type === "audio" && <audio aria-label={label || filename} src={data.url} controls preload="metadata" />}
           {data.pdf && <PdfAttachmentCard name={filename} file={data.pdf} bytes={data.pdf.size} zh={zh} />}

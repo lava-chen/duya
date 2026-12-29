@@ -1,3 +1,4 @@
+import { blockedMcpServers, CODING_SET_MCP_ACCESS, parseCodingPermissionState } from "../permissions/types.js";
 import { CODING_MODEL_CONTEXT_ENTRY_KINDS } from "../wire/model-context.js";
 import {codingMcpSource,codingWorkspaceSources} from "../presentation/mention-inventory.js";
 import {displayViewImageResult, encodeCodingInput, VIEW_IMAGE_TOOL} from "../presentation/index.js";
@@ -250,6 +251,17 @@ export function createCodingTuiExtension(): TuiExtension {
         sources:({actorId,workspace,listResources})=>[...codingWorkspaceSources(workspace,actorId),
           ...(listResources?[codingMcpSource(listResources)]:[])],
         encode:({text,mentions},opts)=>encodeCodingInput(text,{...opts,mentions}),
+      });
+      api.registerSessionCapability?.({
+        protocol: CODING_PROTOCOL_ID,
+        id: "app-access",
+        read: projection => JSON.stringify(blockedMcpServers(parseCodingPermissionState(
+          (projection as { permissionState?: unknown })?.permissionState))),
+        async run(session, argument) {
+          const [server, mode] = argument.split(" ");
+          if (!server || !["on", "off"].includes(mode ?? "")) throw new Error("Expected a server and on or off.");
+          await session.send({ kind: CODING_SET_MCP_ACCESS, server, enabled: mode === "on" });
+        },
       });
       api.registerProtocolTraits?.(CODING_PROTOCOL_ID, CODING_TRAITS);
 

@@ -54,6 +54,8 @@ export function desktopCodingTitles(options: {
   connect?: typeof connectClient;
 }) {
   const pending = new Map<string, AbortController>();
+  // Validated by lstatSync security invariants + (mtimeMs, size) so unchanged title files avoid open/read/parse.
+  const titleCache = new Map<string, { mtimeMs: number; size: number; title?: string }>();
   const directory = () => {
     const dir = join(options.dataDir(), "coding-titles");
     try { mkdirSync(dir, { mode: 0o700 }); } catch (error) {
@@ -64,7 +66,8 @@ export function desktopCodingTitles(options: {
       throw new Error("Title storage must be private.");
     return dir;
   };
-  const file = (id: string) => join(directory(), createHash("sha256").update(id).digest("hex") + ".json");
+  const fileIn = (dir: string, id: string) => join(dir, createHash("sha256").update(id).digest("hex") + ".json");
+  const file = (id: string) => fileIn(directory(), id);
   const preference = () => join(directory(), "settings.json");
   function read(path: string) {
     let fd: number;
@@ -82,6 +85,7 @@ export function desktopCodingTitles(options: {
     try {
       writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: "wx" });
       renameSync(temp, path);
+      titleCache.delete(path);
     } finally { rmSync(temp, { force: true }); }
   }
   const choice = () => {
@@ -89,8 +93,26 @@ export function desktopCodingTitles(options: {
     return typeof value === "string" ? value : "auto";
   };
   const titleOf = (path: string) => {
-    const saved = read(path).title;
-    return typeof saved === "string" ? saved : undefined;
+    let stat;
+    try { stat = lstatSync(path); }
+    catch (error) {
+      titleCache.delete(path);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096 ||
+      (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
+      titleCache.delete(path);
+      throw new Error("Invalid title storage.");
+    }
+    const cached = titleCache.get(path);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.title;
+    let saved: unknown;
+    try { saved = read(path).title; }
+    catch (error) { titleCache.delete(path); throw error; }
+    const title = typeof saved === "string" ? saved : undefined;
+    titleCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, title });
+    return title;
   };
   const checkId = (value: unknown) => {
     if (typeof value !== "string" || !idPattern.test(value)) throw new Error("Invalid session ID.");
@@ -118,9 +140,11 @@ export function desktopCodingTitles(options: {
     }
     if (operation === "coding-title-list") {
       if (!Array.isArray(payload) || payload.length > 256) throw new Error("Invalid session list.");
+      if (payload.length === 0) return {};
+      const dir = directory();
       return Object.fromEntries(payload.flatMap(value => {
         const id = checkId(value);
-        const title = titleOf(file(id));
+        const title = titleOf(fileIn(dir, id));
         return title ? [[id, title]] : [];
       }));
     }

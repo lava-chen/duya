@@ -1,3 +1,8 @@
+import { Action } from "../inference/action/index.js";
+import type { CatalogModel, ModelCatalogQuery } from "@duya-ai/protocol/model-catalog";
+import { filterModelCatalog, generationMetadata } from "../catalog/capabilities.js";
+import { BUILTIN_MODEL_SPECS } from "../catalog/builtin.js";
+import { dexterActionCatalog } from "../providers/dexter/action.js";
 import { requireModelEndpoint } from "../transport/required-model-endpoint.js";
 import { anthropicAdapter } from "../providers/anthropic/messages.js";
 import { openAiAdapter } from "../providers/openai/chat-completions.js";
@@ -37,7 +42,7 @@ import type {
 import { CapabilityRegistry } from "./capability-registry.js";
 import type { CapabilityToken } from "../inference/capability.js";
 import type { Authorization, ProviderRoute } from "../inference/governance.js";
-import { builtinProviders, type ProviderDefinition } from "../providers/builtins.js";
+import { assertCatalogRoutes, builtinProviders, type ProviderDefinition } from "../providers/builtins.js";
 export { builtinProviders, type ProviderDefinition, type RealtimeProviderDefinition } from "../providers/builtins.js";
 
 export interface ModelRuntimeOptions {
@@ -118,11 +123,14 @@ function finalizeUsageCost(
   };
 }
 
+const legacyBuiltinKeys = new Set(BUILTIN_MODEL_SPECS.map(m => buildModelKey(m.providerId, m.modelId)));
+
 /** Runtime is Host-owned; protocol adapters do not branch on provider IDs. */
 export class ModelRuntime {
   private readonly providers = new Map<string, ProviderDefinition>();
   private readonly refresh: RefreshCoordinator;
   private readonly catalog: ModelCatalogResolver;
+  private readonly legacyBuiltinKeys: ReadonlySet<string>;
   private readonly capabilities: CapabilityRegistry;
   private readonly adapters = new Map<ApiFamily, ModelAdapter>([
     ["anthropic-messages", anthropicAdapter],
@@ -145,6 +153,9 @@ export class ModelRuntime {
 
     this.capabilities = resolvedOptions?.capabilityRegistry ?? new CapabilityRegistry();
     this.refresh = new RefreshCoordinator(store, resolvedOptions?.now);
+    this.legacyBuiltinKeys = resolvedOptions?.builtinCatalog
+      ? new Set(resolvedOptions.builtinCatalog.map(m => buildModelKey(m.providerId, m.modelId)))
+      : legacyBuiltinKeys;
     this.catalog = new ModelCatalogResolver({
       store: resolvedOptions?.catalogStore,
       builtinCatalog: resolvedOptions?.builtinCatalog,
@@ -162,6 +173,7 @@ export class ModelRuntime {
 
   registerProvider(provider: ProviderDefinition): void {
     if (this.providers.has(provider.id)) throw new AIError("invalid_request", "Duplicate model provider");
+    assertCatalogRoutes(provider);
     this.providers.set(provider.id, provider);
   }
 
@@ -203,15 +215,59 @@ export class ModelRuntime {
     return this.catalog.listModels(this.providers, options);
   }
 
+  /** Unified read-only inventory. Legacy listModels/complete semantics remain unchanged. */
+  async listModelCapabilities(query: ModelCatalogQuery = {}, scope: Omit<ListModelsOptions, "providerId" | "providerIds"> = {}): Promise<CatalogModel[]> {
+    const legacy = await this.listModels({ ...scope, providerId: query.providerId });
+    const rows = new Map<string, CatalogModel>();
+    const customEndpoint = scope.baseUrlOverride !== undefined;
+    for (const spec of legacy) {
+      const provider = this.providers.get(spec.providerId);
+      if (!provider || !this.adapters.has(provider.family)) continue;
+      if (!customEndpoint && !this.isGenerationCatalogModel(spec.providerId, spec.modelId)) continue;
+      rows.set(buildModelKey(spec.providerId, spec.modelId), {
+        providerId: spec.providerId, modelId: spec.modelId, displayName: spec.displayName, source: spec.source,
+        interfaces: [generationMetadata(spec, provider.family)],
+      });
+    }
+    if (!customEndpoint) for (const provider of this.providers.values()) {
+      if (query.providerId && provider.id !== query.providerId) continue;
+      for (const model of provider.catalog ?? []) {
+        const key = buildModelKey(provider.id, model.modelId);
+        const existing = rows.get(key);
+        rows.set(key, { providerId: provider.id, modelId: model.modelId,
+          displayName: existing?.displayName || model.displayName, source: existing?.source ?? "builtin",
+          interfaces: [...(existing?.interfaces ?? []), ...model.interfaces] });
+      }
+    }
+    if (!scope.accountId && !customEndpoint) {
+      rows.set(buildModelKey(dexterActionCatalog.providerId, dexterActionCatalog.modelId), dexterActionCatalog);
+      // Explicitly registered local Dexter identities are User Registry entries.
+      // A metadata override or discovery response cannot create this route.
+      for (const model of this.capabilities.listModelIdentities(Action)) {
+        if (model.providerId !== dexterActionCatalog.providerId) continue;
+        const key = buildModelKey(model.providerId, model.modelId);
+        if (rows.has(key)) continue;
+        rows.set(key, { ...model, source: "user_override", interfaces: dexterActionCatalog.interfaces });
+      }
+    }
+    return filterModelCatalog([...rows.values()], query);
+  }
+
+  /** A name returned by a Generation /models endpoint does not certify a known specialized-only model. */
+  isGenerationCatalogModel(providerId: string, modelId: string): boolean {
+    const specialized = this.providers.get(providerId)?.catalog?.some(row => buildModelKey(providerId, row.modelId) === buildModelKey(providerId, modelId));
+    return !specialized || this.legacyBuiltinKeys.has(buildModelKey(providerId, modelId));
+  }
+
   async listReadyAccounts(options?: {
     includeRefreshableOAuth?: boolean;
   }): Promise<AuthAccountMeta[]> {
     const accounts = await this.listAccounts();
     const includeRefreshable = options?.includeRefreshableOAuth !== false;
+    const statuses = await Promise.all(accounts.map(meta => this.status(meta.accountId)));
     const ready: AuthAccountMeta[] = [];
 
-    for (const meta of accounts) {
-      const current = await this.status(meta.accountId);
+    for (const current of statuses) {
       if (!current) continue;
       const provider = this.providers.get(current.providerId);
       if (!provider) continue;

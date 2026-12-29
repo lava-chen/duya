@@ -1,11 +1,13 @@
 import net from "node:net";
 import {
   DataChannelServerMessageSchema,
+  type ActionNackEvent,
   type CaptureFrameBundleResponse,
   type FrameDeltaEvent,
-  type RawVisualFrameEvent,
-  type VisualEncoding,
   type PreemptionEvent,
+  type RawVisualFrameEvent,
+  type UiTreeDiff,
+  type VisualEncoding,
 } from "../protocol/index.js";
 
 export interface DataChannelClientOptions {
@@ -17,8 +19,12 @@ export interface DataChannelClientOptions {
   readonly maxEdgePx?: number;
   readonly encodings?: readonly VisualEncoding[];
   readonly displayId?: string;
+  readonly stitchMonitors?: boolean;
+  readonly includeUiTreeDiff?: boolean;
   readonly onRawFrame?: (frame: RawVisualFrameEvent) => void;
   readonly onFrameDelta?: (delta: FrameDeltaEvent) => void;
+  readonly onUiTreeDelta?: (diff: UiTreeDiff) => void;
+  readonly onActionNack?: (event: ActionNackEvent) => void;
   readonly onPreemption?: (event: PreemptionEvent) => void;
   readonly onError?: (err: Error) => void;
 }
@@ -73,6 +79,12 @@ export class DataChannelClient {
             max_edge_px: this.options.maxEdgePx ?? 1024,
             encodings: this.options.encodings,
             display_id: this.options.displayId,
+            ...(this.options.stitchMonitors !== undefined
+              ? { stitch_monitors: this.options.stitchMonitors }
+              : {}),
+            ...(this.options.includeUiTreeDiff !== undefined
+              ? { include_ui_tree_diff: this.options.includeUiTreeDiff }
+              : {}),
           })}\n`,
         );
       });
@@ -116,6 +128,12 @@ export class DataChannelClient {
             case "raw_visual_frame":
               if (negotiated !== "rgba8") { sock.destroy(new Error("unexpected raw frame")); return; }
               this.options.onRawFrame?.(msg);
+              break;
+            case "ui_tree_delta":
+              this.options.onUiTreeDelta?.(msg);
+              break;
+            case "action_nack":
+              this.options.onActionNack?.(msg);
               break;
             case "preemption":
               this.options.onPreemption?.(msg);

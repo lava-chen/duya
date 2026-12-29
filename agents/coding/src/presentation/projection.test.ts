@@ -491,4 +491,171 @@ describe("reduceSessionProjection (R4, R5, C2)", () => {
     expect(state.running).toBe(false);
     expect(state.pendingInteraction).toBeNull();
   });
+
+  it("matches full replace incrementally for turnStatus, backgroundInteraction, permissionState, requestContext, and dedup/no-op", () => {
+    const entries = [
+      {
+        actor_id: "a1",
+        entry_id: "e1",
+        entry_seq: 1,
+        parent_id: null,
+        kind: "coding.turn_state",
+        data: { kind: "coding.turn_state", turnId: "t1", status: "streaming" },
+        created_at_ms: 10,
+      },
+      {
+        actor_id: "a1",
+        entry_id: "e2",
+        entry_seq: 2,
+        parent_id: "e1",
+        kind: "conversation.assistant_turn",
+        data: {
+          kind: "conversation.assistant_turn",
+          content: [{ type: "text", text: "ok" }],
+          codingContext: { messages: 120, window: 1000 },
+        },
+        created_at_ms: 20,
+      },
+      {
+        actor_id: "a1",
+        entry_id: "e3",
+        entry_seq: 3,
+        parent_id: "e2",
+        kind: "interaction.requested",
+        data: {
+          kind: "interaction.requested",
+          id: "bg1",
+          uiKind: "coding.approval",
+          toolCallId: "tc_bg1",
+          toolName: "bash",
+          payload: { command: "ls" },
+          background: true,
+        },
+        created_at_ms: 30,
+      },
+      {
+        actor_id: "a1",
+        entry_id: "e4",
+        entry_seq: 4,
+        parent_id: "e3",
+        kind: "coding.permission_state",
+        data: {
+          kind: "coding.permission_state",
+          state: {
+            mode: "auto",
+            sessionRules: [],
+            persistedRules: [],
+          },
+        },
+        created_at_ms: 40,
+      },
+      {
+        actor_id: "a1",
+        entry_id: "e5",
+        entry_seq: 5,
+        parent_id: "e4",
+        kind: "coding.turn_state",
+        data: { kind: "coding.turn_state", turnId: "t1", status: "executing_tools" },
+        created_at_ms: 50,
+      },
+      {
+        actor_id: "a1",
+        entry_id: "e6",
+        entry_seq: 6,
+        parent_id: "e5",
+        kind: "interaction.resolved",
+        data: {
+          kind: "interaction.resolved",
+          id: "bg1",
+          background: true,
+        },
+        created_at_ms: 60,
+      },
+      {
+        actor_id: "a1",
+        entry_id: "e7",
+        entry_seq: 7,
+        parent_id: "e6",
+        kind: "conversation.user_msg",
+        data: { kind: "conversation.user_msg", content: [{ type: "text", text: "next" }] },
+        created_at_ms: 70,
+      },
+    ];
+
+    let inc = createInitialProjection("a1", "duya.coding/v1", "ACTIVE");
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      inc = reduceSessionProjection(inc, {
+        type: "entries_synced",
+        reply: {
+          actor_id: "a1",
+          cp_seq: i + 1,
+          head_entry_id: entry.entry_id,
+          base_entry_id: null,
+          actor_last_entry_seq: entry.entry_seq,
+          entries: [entry],
+        },
+      });
+      // Verify no-op fast path returns the exact same object reference.
+      const noop = reduceSessionProjection(inc, {
+        type: "entries_synced",
+        reply: {
+          actor_id: "a1",
+          cp_seq: i + 1,
+          head_entry_id: entry.entry_id,
+          base_entry_id: null,
+          actor_last_entry_seq: entry.entry_seq,
+          entries: [],
+        },
+      });
+      expect(noop).toBe(inc);
+
+      // Compare incremental state against a fresh full replace of entries[0..i].
+      const full = reduceSessionProjection(createInitialProjection("a1", "duya.coding/v1", "ACTIVE"), {
+        type: "entries_synced",
+        replace: true,
+        reply: {
+          actor_id: "a1",
+          cp_seq: i + 1,
+          head_entry_id: entry.entry_id,
+          base_entry_id: null,
+          actor_last_entry_seq: entry.entry_seq,
+          entries: entries.slice(0, i + 1),
+        },
+      });
+      expect(inc.turnId).toBe(full.turnId);
+      expect(inc.turnStatus).toBe(full.turnStatus);
+      expect(inc.backgroundInteraction).toEqual(full.backgroundInteraction);
+      expect(inc.permissionState).toEqual(full.permissionState);
+      expect(inc.requestContext).toEqual(full.requestContext);
+      expect(inc.entries).toEqual(full.entries);
+      if (i === 2) {
+        expect(inc.backgroundInteraction?.id).toBe("bg1");
+      }
+      if (i === 3) {
+        expect(inc.permissionState?.mode).toBe("auto");
+      }
+    }
+
+    expect(inc.requestContext).toEqual({ inputTokens: 120, windowTokens: 1000, estimated: true });
+    expect(inc.permissionState).toEqual({ mode: "auto", sessionRules: [], persistedRules: [] });
+
+    // Replaying an already-seen batch (including stale turn/background entries) must not duplicate or regress state.
+    const dup = reduceSessionProjection(inc, {
+      type: "entries_synced",
+      reply: {
+        actor_id: "a1",
+        cp_seq: entries.length,
+        head_entry_id: "e7",
+        base_entry_id: null,
+        actor_last_entry_seq: 7,
+        entries: [entries[0]!, entries[2]!],
+      },
+    });
+    expect(dup.entries).toBe(inc.entries);
+    expect(dup.turnStatus).toBe("executing_tools");
+    expect(dup.backgroundInteraction).toBeNull();
+    expect(dup.permissionState).toEqual(inc.permissionState);
+    expect(dup.requestContext).toEqual(inc.requestContext);
+  });
 });

@@ -38,6 +38,12 @@ export function resolveCodeModeLimits(overrides: Partial<CodeModeLimits> = {}): 
   return resolved;
 }
 
+export interface CodeModeStoreBridge {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown, desc?: string): Promise<{ bytes: number }>;
+  list(): Promise<Array<{ key: string; bytes: number; desc?: string }>>;
+}
+
 export interface CodeModeHost {
   readonly invoker: ToolInvoker;
   readonly kernel: ToolInvokeContext["kernel"];
@@ -51,6 +57,8 @@ export interface CodeModeHost {
   cancelTraps(ids: readonly string[]): Promise<void>;
   /** Optional artifact spiller for return JSON exceeding `maxResultBytes`. */
   spillResult?: (json: string) => Promise<string | null>;
+  /** Optional session-scoped key-value store exposed as `tools.store`. */
+  readonly store?: CodeModeStoreBridge;
 }
 
 export interface CodeModeInvocation {

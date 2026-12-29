@@ -27,7 +27,7 @@ function formatAnnotationTags(annotations?: McpToolAnnotations): string {
 export function buildServerDescriptors(
   serverId: string,
   catalog: McpDiscoveredCatalog,
-  spec: Pick<McpRuntimeServerSpec, "trustReadOnlyHints" | "connectorToolMode">,
+  spec: Pick<McpRuntimeServerSpec, "trustReadOnlyHints" | "connectorToolMode" | "displayName">,
   getBinding?: (toolName: string) => string | null,
 ): ResourceDescriptor[] {
   const descriptors: ResourceDescriptor[] = [];
@@ -38,7 +38,11 @@ export function buildServerDescriptors(
     const resource = buildMcpToolResource(serverId, tool.name, spec.connectorToolMode ? binding : undefined);
     const sideEffect = !(spec.trustReadOnlyHints === true && tool.annotations?.readOnlyHint === true);
     const baseDesc = tool.description?.trim() || `MCP tool ${tool.name}`;
-    const description = `${baseDesc}${formatAnnotationTags(tool.annotations)}`;
+    // Publish only the provider name, never the private account label.
+    const provider = spec.connectorToolMode && /^duya-connection-[a-f0-9]{24}$/.test(serverId)
+      ? spec.displayName?.split(" · ")[0] : undefined;
+    const prefix = provider && /^[\p{L}\p{N} ._-]{1,64}$/u.test(provider) ? "[App: " + provider + "] " : "";
+    const description = prefix + baseDesc + formatAnnotationTags(tool.annotations);
 
     const inputSchema = sanitizeToolInputSchema(tool.inputSchema);
     delete inputSchema[MCP_BINDING_SCHEMA_KEY];

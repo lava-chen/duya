@@ -7,11 +7,13 @@ const api: DuyaHostApi = {
   protectedSession: input => ipcRenderer.invoke(ipc.protectedSession, input),
   modelCatalog: {
     list: force => ipcRenderer.invoke(ipc.modelCatalog, force),
+    listCapabilities: query => ipcRenderer.invoke(ipc.modelCapabilities, query),
     setEnabled: (key, enabled) => ipcRenderer.invoke(ipc.modelEnabled, key, enabled),
     activate: id => ipcRenderer.invoke(ipc.modelActivate, id),
   },
   marketplaceSkillMounts: () => ipcRenderer.invoke(ipc.marketplaceSkillMounts),
   remoteMcp: {
+    manageRepositories: () => ipcRenderer.invoke(ipc.openExternal, "https://github.com/apps/duya-github-connector/installations/new"),
     list: refreshPreset => ipcRenderer.invoke(ipc.remoteMcpList, refreshPreset),
     connect: input => ipcRenderer.invoke(ipc.remoteMcpConnect, input),
     reconnect: (id, token) => ipcRenderer.invoke(ipc.remoteMcpReconnect, id, token),
@@ -27,13 +29,21 @@ const api: DuyaHostApi = {
     poll: (handle, session, after) => ipcRenderer.invoke(ipc.installedAppOp, "poll", handle, session, after),
     close: handle => ipcRenderer.invoke(ipc.installedAppOp, "close", handle),
   },
-  localHarnesses: { list: () => ipcRenderer.invoke(ipc.harnessList),
-    install: () => ipcRenderer.invoke(ipc.harnessInstall),
-    mutate: (action, id) => ipcRenderer.invoke(ipc.harnessMutate, action, id) },
   marketplace: { list: () => ipcRenderer.invoke(ipc.marketplaceList),
     listSkills: (id, version, offset) => ipcRenderer.invoke(ipc.marketplaceListSkills, id, version, offset),
     readSkill: (id, version, skill) => ipcRenderer.invoke(ipc.marketplaceReadSkill, id, version, skill),
     install: (id, version) => ipcRenderer.invoke(ipc.marketplaceInstall, id, version) },
+  localHarnesses: {
+    list: () => ipcRenderer.invoke(ipc.harnessList),
+    install: (sourceDir?: string) => sourceDir === undefined
+      ? ipcRenderer.invoke(ipc.harnessInstall)
+      : ipcRenderer.invoke(ipc.harnessesInstall, sourceDir),
+    mutate: (action, id) => ipcRenderer.invoke(ipc.harnessMutate, action, id),
+    inspect: sourceDir => ipcRenderer.invoke(ipc.harnessesInspect, sourceDir),
+    uninstall: id => ipcRenderer.invoke(ipc.harnessesUninstall, id),
+    setEnabled: (id, enabled) => ipcRenderer.invoke(ipc.harnessesSetEnabled, id, enabled),
+    sync: () => ipcRenderer.invoke(ipc.harnessesSync),
+  },
   skills: {
     list: () => ipcRenderer.invoke(ipc.skillsList),
     read: id => ipcRenderer.invoke(ipc.skillsRead, id),

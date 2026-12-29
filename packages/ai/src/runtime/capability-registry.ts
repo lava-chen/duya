@@ -21,6 +21,17 @@ export class CapabilityRegistry {
     this.entries.set(token.id, entry);
   }
 
+  /** Trusted Host read model: reveal registered identities, never credentials or endpoint bindings. */
+  listModelIdentities<Service>(token: CapabilityToken<Service>): ProviderRoute["model"][] {
+    const known = this.entries.get(token.id);
+    if (known?.token !== token) return [];
+    const models = new Map<string, ProviderRoute["model"]>();
+    for (const { route } of known.routes.values()) {
+      models.set(JSON.stringify([route.model.providerId, route.model.modelId]), route.model);
+    }
+    return [...models.values()];
+  }
+
   async resolve<Service>(token: CapabilityToken<Service>, route: ProviderRoute, authorization: Authorization): Promise<Service> {
     const known = this.entries.get(token.id);
     const mounted = known?.token === token ? known.routes.get(routeKey(route)) : undefined;

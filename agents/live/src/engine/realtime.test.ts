@@ -1,7 +1,15 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessConnection } from "@duya-ai/harness-sdk";
-import type { PreemptionEvent } from "../protocol/index.js";
+import type {
+  ActionNackEvent,
+  ExecutionFence,
+  FrameDeltaEvent,
+  PreemptionEvent,
+  UiTreeDiff,
+  WorldStateSnapshot,
+} from "../protocol/index.js";
+import { LiveTelemetryLogger } from "./telemetry.js";
 import { AudioCaptureController } from "./audio/index.js";
 import { LiveSessionCoordinator } from "./actor.js";
 import { matchLocalReflex, routeRealtimeToolCall } from "./decider/index.js";
@@ -173,6 +181,216 @@ describe("AudioCaptureController & Decider safety routing", () => {
     });
     expect(routed.resource).toBe("/ext/desktop/sensitive");
   });
+
+  it("routes move_pointer, drag, display switch, cursor, and overlay annotate with fail-closed gates", () => {
+    const scope = {
+      allowed_app_ids: ["org.example.Editor"],
+      allowed_regions: [{ x: 0, y: 0, w: 1920, h: 1080 }],
+      allow_unverified_targets: false,
+    };
+    const fence: ExecutionFence = {
+      session_id: "s1",
+      expected_control_gen: 2,
+      expected_display_gen: 3,
+    };
+    const snapshot: WorldStateSnapshot = {
+      frame_seq: 10,
+      captured_at_us: 1000,
+      ui_epoch: 1,
+      displays: [
+        {
+          display_id: "primary",
+          origin_logical_xy: [0, 0],
+          logical_size: [1920, 1080],
+          physical_size: [1920, 1080],
+          scale_factor: 1,
+          primary: true,
+        },
+      ],
+      capabilities: {
+        can_capture_screen: true,
+        can_read_ui_tree: true,
+        can_read_global_cursor: true,
+        can_monitor_physical_input: true,
+        can_position_overlay: true,
+        coordinate_space: "unified_logical",
+      },
+      active_app_id: "org.example.Editor",
+      frame_diff_hash: 0,
+      elements: [
+        {
+          element_id: "src_item",
+          role: "list_item",
+          name: "Item A",
+          states: ["enabled"],
+          logical_bbox: [100, 100, 120, 40],
+          sensitive: false,
+        },
+        {
+          element_id: "dst_slot",
+          role: "panel",
+          name: "Drop zone",
+          states: ["enabled"],
+          logical_bbox: [400, 100, 200, 80],
+          sensitive: false,
+        },
+      ],
+    };
+
+    const moveSafe = routeRealtimeToolCall({
+      call: {
+        id: "m1",
+        name: "desktop_move_pointer",
+        args: { x: 150, y: 120, motion: { curve: "minimum_jerk", duration_ms: 140 } },
+      },
+      fence,
+      scope,
+      latestSnapshot: snapshot,
+    });
+    expect(moveSafe.resource).toBe("/ext/desktop/semantic");
+    expect(moveSafe.action).toBe("execute");
+    expect(moveSafe.args).toMatchObject({
+      action: "move_pointer",
+      target_point: [150, 120],
+      motion: { curve: "minimum_jerk", duration_ms: 140 },
+    });
+
+    const moveUnverified = routeRealtimeToolCall({
+      call: { id: "m2", name: "desktop_move_pointer", args: { x: 900, y: 900 } },
+      fence,
+      scope,
+      latestSnapshot: snapshot,
+    });
+    expect(moveUnverified.resource).toBe("/ext/desktop/sensitive");
+
+    const dragSafe = routeRealtimeToolCall({
+      call: {
+        id: "d1",
+        name: "desktop_drag",
+        args: {
+          from: [150, 120],
+          to: [450, 140],
+          button: "left",
+          motion: { curve: "system_accel" },
+        },
+      },
+      fence,
+      scope,
+      latestSnapshot: snapshot,
+    });
+    expect(dragSafe.resource).toBe("/ext/desktop/semantic");
+    expect(dragSafe.args).toMatchObject({
+      action: "drag",
+      target_point: [150, 120],
+      drag_end_point: [450, 140],
+      button: "left",
+      motion: { curve: "system_accel" },
+    });
+
+    const dragBadEnd = routeRealtimeToolCall({
+      call: {
+        id: "d2",
+        name: "desktop_drag",
+        args: { from: [150, 120], to: [1200, 900] },
+      },
+      fence,
+      scope,
+      latestSnapshot: snapshot,
+    });
+    expect(dragBadEnd.resource).toBe("/ext/desktop/sensitive");
+    expect(dragBadEnd.escalatedReason).toContain("Drag end point");
+
+    const dragOutOfScopeNoSnap = routeRealtimeToolCall({
+      call: {
+        id: "d3",
+        name: "desktop_drag",
+        args: { from: [100, 100], to: [2500, 100] },
+      },
+      fence,
+      scope,
+    });
+    expect(dragOutOfScopeNoSnap.resource).toBe("/ext/desktop/sensitive");
+
+    const switchDisplay = routeRealtimeToolCall({
+      call: {
+        id: "sw1",
+        name: "desktop_switch_display",
+        args: { display_id: "hdmi-1", stitched_point: [2000, 120] },
+      },
+      fence,
+      scope,
+    });
+    expect(switchDisplay).toEqual({
+      resource: "/ext/desktop/display",
+      action: "switch",
+      args: {
+        session_id: "s1",
+        display_id: "hdmi-1",
+        stitched_point: [2000, 120],
+      },
+      sideEffect: true,
+    });
+
+    const cursor = routeRealtimeToolCall({
+      call: {
+        id: "cur1",
+        name: "overlay_cursor",
+        args: { state: "acting", x: 320, y: 240, trail: [[300, 220]], visible: true },
+      },
+      fence,
+      scope,
+    });
+    expect(cursor).toEqual({
+      resource: "/ext/desktop/hud",
+      action: "cursor",
+      args: {
+        session_id: "s1",
+        state: "acting",
+        x: 320,
+        y: 240,
+        trail: [[300, 220]],
+        visible: true,
+      },
+      sideEffect: true,
+    });
+
+    const annotate = routeRealtimeToolCall({
+      call: {
+        id: "ann1",
+        name: "overlay_annotate",
+        args: {
+          phase: "begin",
+          shape: "ring",
+          bbox: [100, 120, 60, 60],
+          label: "Here",
+          color_hex: "#00ff88",
+          ttl_ms: 1500,
+          dismissible: true,
+        },
+      },
+      fence,
+      scope,
+    });
+    expect(annotate).toEqual({
+      resource: "/ext/desktop/hud",
+      action: "annotate",
+      args: {
+        session_id: "s1",
+        annotation: {
+          annotation_id: "ann1",
+          phase: "begin",
+          shape: "ring",
+          points: [],
+          bbox: [100, 120, 60, 60],
+          label: "Here",
+          color_hex: "#00ff88",
+          ttl_ms: 1500,
+          dismissible: true,
+        },
+      },
+      sideEffect: true,
+    });
+  });
 });
 
 describe("LiveSessionCoordinator conservative recovery", () => {
@@ -335,6 +553,199 @@ describe("LiveSessionCoordinator conservative recovery", () => {
       response: { ok: false, status: "desktop_control_locked", reason: expect.stringContaining("Do not retry") },
     }]);
     await expect(coordinator.start()).rejects.toThrow("review");
+
+    await coordinator.stop();
+  });
+
+  it("propagates display_gen fences, preserves UiTreeState across frames, handles stale_display_fence, and locks on ActionNack", async () => {
+    let realtimeEvents: RealtimeSessionEvents = {};
+    const toolResponses: Array<{ id: string; scheduling?: string; response: Record<string, unknown> }> = [];
+    let onFrameDeltaCb: ((delta: FrameDeltaEvent) => void) | undefined;
+    let onUiTreeDeltaCb: ((diff: UiTreeDiff) => void) | undefined;
+    let onActionNackCb: ((ev: ActionNackEvent) => void) | undefined;
+    const telemetryEvents: Array<{ event: string; detail?: string }> = [];
+    const telemetry = {
+      record: vi.fn((ev: { event: string; detail?: string }) => {
+        telemetryEvents.push(ev);
+      }),
+    } as unknown as LiveTelemetryLogger;
+
+    const invoke = vi.fn(
+      async (resource: string, action: string, args: unknown) => {
+        if (resource === "/ext/desktop/session" && action === "acquire") {
+          return {
+            effect_status: "settled",
+            call_id: "c_acq",
+            output: {
+              session_id: "sess_live_2",
+              owner_actor_id: "actor_live",
+              control_gen: 5,
+              display_gen: 2,
+              expires_at_ms: Date.now() + 60_000,
+              scope: {
+                allowed_app_ids: [],
+                allowed_regions: [{ x: 0, y: 0, w: 1920, h: 1080 }],
+                allow_unverified_targets: true,
+              },
+              stream_token: "b".repeat(64),
+              perception_socket_path: "/tmp/fake-perception.sock",
+            },
+          } as never;
+        }
+        if (resource === "/ext/desktop/display" && action === "switch") {
+          return {
+            effect_status: "settled",
+            call_id: "c_sw",
+            output: { active_display_id: "hdmi-1", display_gen: 4 },
+          } as never;
+        }
+        if (resource === "/ext/desktop/semantic" || resource === "/ext/desktop/sensitive") {
+          return {
+            effect_status: "settled",
+            call_id: "c_act",
+            output: {
+              outcome: "stale_display_fence",
+              steps_executed: 0,
+              committed_input_count: 0,
+              elapsed_ms: 1,
+              end_frame_seq: 11,
+              reason: "display_gen mismatch",
+              telemetry: {
+                source_frame_captured_at_us: 777000,
+                rpc_ingress_us: 100,
+                fence_check_us: 25,
+                ui_inspect_us: 0,
+                safety_eval_us: 0,
+                motion_plan_us: 0,
+                input_emit_us: 0,
+                predicate_verify_us: 0,
+                release_us: 15,
+                total_us: 140,
+              },
+            },
+          } as never;
+        }
+        return { effect_status: "settled", call_id: "c_misc", output: { ok: true, args } } as never;
+      },
+    );
+
+    const conn = {
+      actorId: "actor_live",
+      epoch: 1,
+      connectionId: "conn2",
+      abortSignal: new AbortController().signal,
+      invoke,
+      bootstrap: vi.fn(async () => ({ unresolved_effects: [] })),
+    } as unknown as HarnessConnection;
+
+    const coordinator = new LiveSessionCoordinator({
+      conn,
+      telemetry,
+      createRealtimeSession: (events) => {
+        realtimeEvents = events;
+        return {
+          connect: async () => {},
+          sendAudioChunk: () => {},
+          sendVideoFrame: () => {},
+          sendText: () => {},
+          sendToolResponse: (resps) => toolResponses.push(...resps),
+          close: async () => {},
+        };
+      },
+      dataChannelFactory: (opts) => {
+        onFrameDeltaCb = opts.onFrameDelta;
+        onUiTreeDeltaCb = opts.onUiTreeDelta;
+        onActionNackCb = opts.onActionNack;
+        return {
+          connect: async () => {},
+          captureFrameBundle: async () => {
+            throw new Error("unused");
+          },
+          close: async () => {},
+        } as never;
+      },
+    });
+
+    await coordinator.start();
+    expect(coordinator.currentDisplayGen).toBe(2);
+
+    // Apply incremental UI tree delta and ensure subsequent FrameDelta preserves it.
+    onUiTreeDeltaCb?.({
+      base_ui_epoch: 0,
+      ui_epoch: 1,
+      active_app_id: "org.example.Editor",
+      added: [
+        {
+          element_id: "btn_run",
+          role: "push_button",
+          name: "Run",
+          states: ["enabled"],
+          logical_bbox: [100, 100, 80, 32],
+          sensitive: false,
+        },
+      ],
+      updated: [],
+      removed_ids: [],
+    });
+    expect(coordinator.currentUiTreeState.findById("btn_run")?.name).toBe("Run");
+
+    onFrameDeltaCb?.({
+      frame_seq: 11,
+      captured_at_us: 777000,
+      diff_ratio: 0.2,
+      logical_size: [1920, 1080],
+      scale_factor: 1,
+      display_gen: 3,
+      jpeg_base64: "AAAA",
+    });
+    expect(coordinator.currentDisplayGen).toBe(3);
+    expect(coordinator.currentUiTreeState.findById("btn_run")?.name).toBe("Run");
+
+    // Switch display updates displayGen from DisplaySwitchResult.
+    realtimeEvents.onToolCall?.([
+      { id: "sw_1", name: "desktop_switch_display", args: { display_id: "hdmi-1" } },
+    ]);
+    await vi.waitFor(() => expect(coordinator.currentDisplayGen).toBe(4));
+
+    // Subsequent action carries expected_display_gen=4, source_frame_captured_at_us, and model_dispatched_at_us.
+    realtimeEvents.onToolCall?.([
+      { id: "mv_1", name: "desktop_move_pointer", args: { x: 120, y: 110 } },
+    ]);
+    await vi.waitFor(() =>
+      expect(toolResponses.some((r) => r.id === "mv_1")).toBe(true),
+    );
+    const moveCall = invoke.mock.calls.find(
+      ([res, act]) => (res === "/ext/desktop/semantic" || res === "/ext/desktop/sensitive") && act === "execute",
+    );
+    const sentFence = (moveCall?.[2] as { fence: ExecutionFence }).fence;
+    expect(sentFence.expected_display_gen).toBe(4);
+    expect(sentFence.source_frame_captured_at_us).toBe(777000);
+    expect(typeof sentFence.model_dispatched_at_us).toBe("number");
+
+    const staleResp = toolResponses.find((r) => r.id === "mv_1");
+    expect(staleResp?.scheduling).toBe("INTERRUPT");
+    expect(staleResp?.response).toMatchObject({
+      ok: false,
+      status: "stale_display_fence",
+    });
+    expect(telemetryEvents.some((e) => e.event === "motor_timing_breakdown")).toBe(true);
+    // Session remains active after stale_display_fence so model can re-observe.
+    expect(coordinator.currentLease?.session_id).toBe("sess_live_2");
+
+    // ActionNack records telemetry and triggers requestControlStop + lease release.
+    onActionNackCb?.({
+      session_id: "sess_live_2",
+      abort_gen: 8,
+      display_gen: 4,
+      reason: "keyboard_input",
+      discarded_stream_ids: ["str_1"],
+      triggered_at_us: 999000,
+    });
+    await vi.waitFor(() =>
+      expect(invoke.mock.calls.some(([, act]) => act === "release")).toBe(true),
+    );
+    expect(telemetryEvents.some((e) => e.event === "action_nack")).toBe(true);
+    expect(coordinator.currentLease).toBeNull();
 
     await coordinator.stop();
   });

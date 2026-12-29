@@ -47,14 +47,49 @@ function ActivityRow({ icon, label, status, tone, onClick }: {
     : <p className={styles.activityRow}>{content}</p>;
 }
 
-export function SessionRail({ projection, workspace, branch, locale, onRun, openFile, openWorkspaceFiles, openChanges, openChild, openJob, focusPending, canFocusApproval = true, processJobSession }: {
+interface SessionRailProps {
   projection: SessionProjection; workspace?: string | null; branch: string | null; locale: string;
   onRun?: (name: string, argument: string) => Promise<void>;
   openWorkspaceFiles?: () => void;
   openFile?: (path: string) => void; openChanges?: () => void;
   openChild?: (actorId: string) => void; openJob?: (id?: string) => void;
   focusPending?: (key: string) => void; canFocusApproval?: boolean; processJobSession?: ProcessJobSession;
-}) {
+}
+
+// Ignore ephemeral streaming token deltas since SessionRail only reflects durable session state.
+function areSessionRailPropsEqual(prev: SessionRailProps, next: SessionRailProps): boolean {
+  if (prev === next) return true;
+  if (
+    prev.workspace !== next.workspace ||
+    prev.branch !== next.branch ||
+    prev.locale !== next.locale ||
+    prev.onRun !== next.onRun ||
+    prev.openFile !== next.openFile ||
+    prev.openWorkspaceFiles !== next.openWorkspaceFiles ||
+    prev.openChanges !== next.openChanges ||
+    prev.openChild !== next.openChild ||
+    prev.openJob !== next.openJob ||
+    prev.focusPending !== next.focusPending ||
+    prev.canFocusApproval !== next.canFocusApproval ||
+    prev.processJobSession !== next.processJobSession
+  ) return false;
+  const a = prev.projection;
+  const b = next.projection;
+  if (a === b) return true;
+  return (
+    a.actorId === b.actorId &&
+    a.status === b.status &&
+    a.turnStatus === b.turnStatus &&
+    a.actor?.environment === b.actor?.environment &&
+    a.entries === b.entries &&
+    a.pendingTraps === b.pendingTraps &&
+    a.pendingInteraction === b.pendingInteraction &&
+    a.backgroundInteraction === b.backgroundInteraction &&
+    a.actorTree === b.actorTree
+  );
+}
+
+export const SessionRail = React.memo(function SessionRail({ projection, workspace, branch, locale, onRun, openFile, openWorkspaceFiles, openChanges, openChild, openJob, focusPending, canFocusApproval = true, processJobSession }: SessionRailProps) {
   const [error, setError] = useState("");
   const [pathMessage, setPathMessage] = useState("");
   const [sections, setSections] = useState(loadSections);
@@ -70,20 +105,35 @@ export function SessionRail({ projection, workspace, branch, locale, onRun, open
   const binding = projection.actor?.environment;
   const environment = binding?.environment;
   const environmentLabel = environment?.kind === "local" ? t("This computer", "这台电脑") : environment?.id;
-  const roots = binding?.workspace.roots.map(root => root.path) ?? (workspace ? [workspace] : []);
-  const usage = latestRequestContext(projection.entries);
-  const ruleFiles = observedRuleFiles(projection.entries);
-  const compact = onRun && getAgentCommands(projection).some(command => command.name === "compact" && !command.clientAction);
-  const artifacts = [...new Map(projection.entries.flatMap(entry =>
-    isArtifactEntry(entry.data) ? [[entry.data.artifactId, entry.data] as const] : [])).values()].reverse();
+  const roots = useMemo(
+    () => binding?.workspace.roots.map(root => root.path) ?? (workspace ? [workspace] : []),
+    [binding, workspace],
+  );
+  const usage = useMemo(() => latestRequestContext(projection.entries), [projection.entries]);
+  const ruleFiles = useMemo(() => observedRuleFiles(projection.entries), [projection.entries]);
+  const compact = useMemo(
+    () => Boolean(onRun && getAgentCommands({ entries: projection.entries }).some(command => command.name === "compact" && !command.clientAction)),
+    [onRun, projection.entries],
+  );
+  const artifacts = useMemo(
+    () => [...new Map(projection.entries.flatMap(entry =>
+      isArtifactEntry(entry.data) ? [[entry.data.artifactId, entry.data] as const] : [])).values()].reverse(),
+    [projection.entries],
+  );
   const prs = git?.saved[projection.actorId];
   const pullRequests = prs?.pulls ?? [];
   const hasPulls = pullRequests.length > 0;
   const earlier = pullRequests.slice(1);
   const activeBranch = summary?.branch ?? branch;
   const changeCount = summary?.git && summary.count > 0 ? `${summary.count}${summary.truncated ? "+" : ""}` : undefined;
-  const approvals = projection.pendingTraps.filter(trap => trap.kind === "permission_approval" && trap.status === "OPEN");
-  const questions = [...new Set([projection.pendingInteraction?.id, projection.backgroundInteraction?.id].filter((id): id is string => Boolean(id)))];
+  const approvals = useMemo(
+    () => projection.pendingTraps.filter(trap => trap.kind === "permission_approval" && trap.status === "OPEN"),
+    [projection.pendingTraps],
+  );
+  const questions = useMemo(
+    () => [...new Set([projection.pendingInteraction?.id, projection.backgroundInteraction?.id].filter((id): id is string => Boolean(id)))],
+    [projection.pendingInteraction, projection.backgroundInteraction],
+  );
   const children = useMemo(() => projectSubagentTasks(projection).sort((a, b) =>
     Number(b.state === "running" || b.state === "waiting") - Number(a.state === "running" || a.state === "waiting")),
   [projection.actorTree, projection.entries, projection.actorId]);
@@ -174,7 +224,7 @@ export function SessionRail({ projection, workspace, branch, locale, onRun, open
     </>)}
     {(usage || ruleFiles.length > 0 || compact) && section("context", t("Context", "上下文"), usage?.percent === undefined ? undefined : `${usage.percent}%`, <>
       <ContextUsageDetails usage={usage} locale={locale} ruleFiles={ruleFiles} compactView registeredTools={connectors?.reduce((sum, server) => sum + server.toolNames.length, 0)} />
-      {compact && <div className={styles.sectionAction}><Button className={styles.compactAction} disabled={isSessionRunning(projection)} onClick={() => {
+      {compact && <div className={styles.sectionAction}><Button className={styles.compactAction} disabled={running} onClick={() => {
         setError("");
         void onRun?.("compact", "").catch(error => setError(error instanceof Error ? error.message : String(error)));
       }}>{t("Compact session", "压缩会话")}</Button></div>}
@@ -250,4 +300,4 @@ export function SessionRail({ projection, workspace, branch, locale, onRun, open
       </div>}
     </>)}
   </div>;
-}
+}, areSessionRailPropsEqual);

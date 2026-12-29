@@ -21,6 +21,20 @@ import { j, object, restoreProject, spec, type Project, type ProjectAgent } from
 import { formatBatchedWorkerNotification, type FormattedWorkerReport } from "./report-format.js";
 import { currentRoundReminder, recordCoordinatorToolRound, resetTurnRoundBudget } from "./round-budget.js";
 import { buildCoordinatorStateBlock, detectStalledAgents } from "./state-block.js";
+import { guardCoordinatorTool } from "./coordinator-tool-guard.js";
+import { evaluateProjectBudget, renderBudgetExhaustedNotice } from "./project-budget.js";
+import {
+  COORDINATOR_COLLABORATION_AND_PROGRESS_GUIDANCE,
+  COORDINATOR_DELEGATION_DISCIPLINE_GUIDANCE,
+  COORDINATOR_FOCUS_AND_FIDELITY_GUIDANCE,
+} from "./coordinator-guidance.js";
+import { createInitialProgressState, recordCoordinatorReply, recordCoordinatorToolPoll } from "./progress-guard.js";
+import {
+  buildPeriodicAuditNotice,
+  createInitialReminderCadenceState,
+  evaluateCadencedReminder,
+} from "./reminder-cadence.js";
+import { buildTaskCompletionReminder, summarizeProjectTasks } from "./task-progress.js";
 import { resolveWorkerModel } from "./worker-launch.js";
 import { isWorkerModelProfile } from "../worker-model-profile.js";
 
@@ -35,6 +49,9 @@ const SYSTEM = [
   FILE_CHANGE_GUIDANCE,
   SHELL_USAGE_GUIDANCE,
   "Save durable project decisions and plans as project documents. Do not replace original evidence with summaries. Use memory only within the authorized scope.",
+  COORDINATOR_FOCUS_AND_FIDELITY_GUIDANCE,
+  COORDINATOR_DELEGATION_DISCIPLINE_GUIDANCE,
+  COORDINATOR_COLLABORATION_AND_PROGRESS_GUIDANCE,
 ].join("\n");
 const namespace = "duya.coordinator";
 const getProject = (rt: CodingRuntime) => restoreProject(rt.state.extensionState?.[namespace], rt.actorId);
@@ -592,6 +609,18 @@ function wrapTool(action: NonNullable<ReturnType<typeof actionsByName.get>>, run
       const output: JsonValue = serialized.length <= 24_000 ? j(actual ?? null)
         : { truncated: true, preview: serialized.slice(0, 23_900) };
       batch.results[key] = output;
+      const isReadOnlyPoll = action.def.name === "list_agents" || action.def.name === "get_agent_status" || action.def.name === "list_tasks";
+      const progressState = project.progress ?? createInitialProgressState();
+      if (action.def.name === "send_message") {
+        const messageText = typeof object(input).message === "string" ? String(object(input).message) : undefined;
+        project.progress = recordCoordinatorReply(progressState, messageText).state;
+      } else {
+        project.progress = recordCoordinatorToolPoll(
+          progressState,
+          { name: action.def.name, args: input, result: serialized.slice(0, 4_000) },
+          isReadOnlyPoll,
+        ).state;
+      }
       if (project.endTurn && ctx.toolCallId) project.endingToolCallId = ctx.toolCallId;
       if (batch.preparedEdit?.key === key) delete batch.preparedEdit;
       if (batch.preparedWrite?.key === key) delete batch.preparedWrite;
@@ -704,10 +733,49 @@ export function runCoordinator(options: RunAgentOptions = {}): Promise<void> {
       const traps = rt.state.pendingTraps?.length ?? (rt.state.pendingTrap ? 1 : 0);
       const roundReminder = currentRoundReminder(project);
       const notices = pendingToolChangeNotices.splice(0);
+      const budgetEval = project.budget ? evaluateProjectBudget(project, project.budget) : undefined;
+      const budgetNotice = budgetEval
+        ? budgetEval.exhausted
+          ? renderBudgetExhaustedNotice(budgetEval)
+          : budgetEval.pendingWarning?.message
+        : undefined;
+      const compactionEpoch = rt.state.compactionEpoch ?? 0;
+      const turnCount = rt.state.turnCount ?? 0;
+      const taskSummary = summarizeProjectTasks(project);
+      const rawTaskReminder = buildTaskCompletionReminder(taskSummary);
+      const cadenceState = project.reminderCadence ?? createInitialReminderCadenceState(compactionEpoch);
+      const taskDecision = rawTaskReminder
+        ? evaluateCadencedReminder(cadenceState, "task_completion", turnCount, compactionEpoch)
+        : undefined;
+      if (taskDecision) project.reminderCadence = taskDecision.nextState;
+      const taskReminder = taskDecision?.shouldEmit ? rawTaskReminder : undefined;
+      const unclosedReportCount = project.agents
+        .filter((a) => !a.archived && a.jobs)
+        .reduce((sum, a) => sum + Object.values(a.jobs!).filter((job) => job.status === "reported").length, 0);
+      const auditNotice = buildPeriodicAuditNotice({
+        turnCount,
+        compactionEpoch,
+        lastAuditEpoch: project.lastAuditEpoch ?? 0,
+        activeTaskCount: taskSummary.open + taskSummary.inProgress,
+        unclosedReportCount,
+      });
+      if (auditNotice && compactionEpoch > (project.lastAuditEpoch ?? 0)) {
+        project.lastAuditEpoch = compactionEpoch;
+      }
+      const progressNudge =
+        (project.progress?.repeatReadOnlyPollStreak ?? 0) >= 2
+          ? "You have polled the same unchanged read-only status repeatedly. Choose a different action or end this turn to wait for worker notifications."
+          : (project.progress?.repeatReplyStreak ?? 0) >= 1
+            ? "Your latest message repeated an earlier status with no new progress. Wait quietly for changes or advance a concrete task."
+            : undefined;
       return buildCoordinatorStateBlock(project, {
         trapsCount: traps,
         pendingToolChanges: notices,
         roundReminder,
+        ...(budgetNotice ? { budgetNotice } : {}),
+        ...(taskReminder ? { taskReminder } : {}),
+        ...(auditNotice ? { auditNotice } : {}),
+        ...(progressNudge ? { progressNudge } : {}),
       });
     },
     tools: [],
@@ -721,7 +789,8 @@ export function runCoordinator(options: RunAgentOptions = {}): Promise<void> {
       name: "project-coordinator",
       tools: [
         createCoordinatorHistoryTool(),
-        ...Array.from(actionsByName.values(), (action) => wrapTool(action, () => runtime)),
+        ...Array.from(actionsByName.values(), (action) =>
+          guardCoordinatorTool(wrapTool(action, () => runtime), () => ({}))),
         createBashStatusTool(),
         createBashStopTool(),
         createBashWaitTool(),

@@ -74,4 +74,4 @@ export const codingCodec: SessionCodec = {
   },
 };
 export { projectSubagentTasks, type SubagentTaskView } from "./subagents.js";
-export { displayViewImageResult, VIEW_IMAGE_TOOL } from "../wire/view-image.js";
+export { displayViewImageResult, VIEW_IMAGE_TOOL, viewImageReceipt, type ViewImageReceipt } from "../wire/view-image.js";

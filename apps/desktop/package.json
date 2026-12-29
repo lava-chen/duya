@@ -18,6 +18,7 @@
     "test": "npm run build:deps && npm run test:source",
     "test:source": "node scripts/check-shell.mjs",
     "stage:kernel": "node scripts/stage-kernel-binary.mjs",
+    "stage:kernel:release": "node scripts/stage-kernel-binary.mjs --from-release",
     "package": "npm run build && npm run stage:kernel && npm run package:built -- --publish never",
     "package:built": "node scripts/stage-bundled-coding.mjs && electron-builder --config electron-builder.yml",
     "test:e2e": "npm run build && node scripts/smoke-shell.mjs"
@@ -51,6 +52,8 @@
     "wait-on": "^9.0.4"
   },
   "duya": {
+    "kernelVersion": "0.1.0",
+    "kernelReleaseRepo": "lava-chen/duya",
     "bundledPlugins": [
       "@duya/agent-coding",
       "@duya/agent-dreaming",

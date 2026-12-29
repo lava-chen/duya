@@ -1,20 +1,60 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { BrowserWindow, dialog, safeStorage, shell } from "electron";
 import { createRemoteMcpConnections, type RemoteMcpPort } from "@duya/client/host";
 import { connectClient } from "@duya-ai/client-sdk";
 import { acquireConnectorOwner } from "./connector-owner";
 import type { createKernelHost } from "./kernel-host";
 
-import { inspectGithubLoopbackCallback } from "./github-connector";
+import { githubAccess, githubInstall, inspectGithubLoopbackCallback } from "./github-connector";
 import { loadDesktopConnectorPresets } from "./connector-registry";
 
 const callbackPath = "/mcp/oauth-callback";
-const completedUrl = "https://www.duya.dev/connectors/github/return";
+function githubReturn(res: ServerResponse, outcome: "connected" | "review" | "failed") {
+  // Never forward the authorization code, account, or state to the landing page.
+  res.writeHead(303, { ...callbackHeaders, location: "https://www.duya.dev/connectors/github/return#" + outcome }).end();
+}
+
+function returnToDesktop() {
+  const window = BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && !win.getParentWindow());
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
 const callbackHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer",
   "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff" };
-export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): RemoteMcpPort & { restore(): void; shutdown(): Promise<void> } {
+export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): RemoteMcpPort & { toolResources(): Promise<string[]>; restore(): void; shutdown(): Promise<void> } {
   let lifecycle = new AbortController();
   let prompting = false;
+  const waiting = new Map<string, AbortController>();
+  function stopWaiting(id: string) {
+    waiting.get(id)?.abort();
+    waiting.delete(id);
+  }
+  function watchInstallation(id: string, get: Parameters<typeof githubAccess>[0]) {
+    stopWaiting(id);
+    const controller = new AbortController();
+    waiting.set(id, controller);
+    const signal = AbortSignal.any([controller.signal, lifecycle.signal, AbortSignal.timeout(300_000)]);
+    let delay = 2500;
+    const check = async () => {
+      if (signal.aborted) return;
+      const status = await githubAccess(get, signal);
+      if (signal.aborted) return;
+      if (status === "installed") {
+        stopWaiting(id);
+        returnToDesktop();
+      } else {
+        delay = Math.min(12000, delay + 1500);
+        timer = setTimeout(check, delay);
+      }
+    };
+    let timer = setTimeout(check, delay);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      if (waiting.get(id) === controller) waiting.delete(id);
+    }, { once: true });
+  }
   async function confirmConnectorWrite(message: string, detail: string, button: string, signal?: AbortSignal): Promise<boolean> {
     const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => win.isVisible() && !win.isDestroyed());
     if (prompting || !window || window.isDestroyed() || signal?.aborted || lifecycle.signal.aborted) return false;
@@ -52,7 +92,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
       client: () => connectClient(kernel.localSocketPath()),
       seal: text => { credentialsReady(); return safeStorage.encryptString(text).toString("base64"); },
       unseal: binary => { credentialsReady(); return safeStorage.decryptString(Buffer.from(binary, "base64")); },
-      authorize: async operation => {
+      authorize: async (operation, account) => {
         const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(180_000)]);
         signal.throwIfAborted();
         const server = createServer();
@@ -67,15 +107,17 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
         const callbackOrigin = new URL(`http://127.0.0.1:${address.port}`);
         const redirectUri = new URL(callbackPath, callbackOrigin).href;
         let redirectIssued = false;
+        const browser: { response?: ServerResponse } = {};
 
         try {
-          return await operation({
+          const result = await operation({
             redirectUri,
             authorize: ({ authorizationUrl, state, issuer }, abort) => {
               const active = abort ?? signal;
               active.throwIfAborted();
               const authorization = new URL(authorizationUrl);
-              const github = authorization.origin === "https://github.com";
+              const github = authorization.origin === "https://github.com" && account.preset.id === "github"
+                && account.preset.clientId === "Iv23liBK49Tafsp70umv" && account.preset.url === "https://api.githubcopilot.com/mcp/";
               return new Promise((resolve, reject) => {
                 const onAbort = () => reject(new Error("MCP sign-in was cancelled or timed out."));
                 active.addEventListener("abort", onAbort, { once: true });
@@ -84,7 +126,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
                     { method: req.method, host: req.headers.host, target: req.url }, new URL(redirectUri), state, issuer);
                   if (!checked) { res.writeHead(404, callbackHeaders).end(); return; }
                   redirectIssued = true; // Consume state before writing the redirect or resolving the exchange.
-                  if (github) res.writeHead(303, { ...callbackHeaders, location: completedUrl }).end();
+                  if (github) browser.response = res;
                   else res.writeHead(200, callbackHeaders).end("Return to Duya to finish connecting your account.");
                   active.removeEventListener("abort", onAbort);
                   if (checked.code) resolve({ code: checked.code, state });
@@ -97,9 +139,29 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
               });
             },
           }, signal);
+          if (browser.response) {
+            stopWaiting(account.id);
+            const access = await githubAccess(account.get, signal);
+            if (access === "choose" && !lifecycle.signal.aborted) {
+              browser.response.writeHead(303, { ...callbackHeaders, location: githubInstall }).end();
+              watchInstallation(account.id, account.get);
+            } else {
+              githubReturn(browser.response, access === "installed" ? "connected" : "review");
+              returnToDesktop();
+            }
+          }
+          return result;
+        } catch (error) {
+          if (browser.response && !browser.response.headersSent) {
+            githubReturn(browser.response, "failed");
+            returnToDesktop();
+          }
+          throw error;
         } finally {
           server.close();
-          server.closeAllConnections();
+          const cleanup = setTimeout(() => server.closeAllConnections(), 2000);
+          cleanup.unref();
+          server.once("close", () => clearTimeout(cleanup));
         }
       },
     }); } catch (error) {
@@ -109,11 +171,12 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
     }
   }
   return {
+    toolResources: async () => get().toolResources(),
     list: refreshPreset => get().list(refreshPreset),
     connect: input => get().connect(input),
     reconnect: (id, token) => get().reconnect(id, token),
     setWriteMode: (id, mode) => get().setWriteMode!(id, mode),
-    disconnect: id => get().disconnect(id),
+    disconnect: id => { stopWaiting(id); return get().disconnect(id); },
     restore: () => { try { void get().list().catch(() => {}); } catch { /* external Kernel */ } },
     async shutdown() {
       lifecycle.abort();

@@ -12,8 +12,9 @@ import {
   type WritingMemory,
 } from "../protocol.js";
 import { NotebookScheduler } from "./scheduler.js";
-import { requestNotebookReview } from "./notebook-model.js";
+import { requestNotebookReview, requestNotebookSelectionEdit } from "./notebook-model.js";
 import { runNeuralReflex } from "./neural-reflex.js";
+import { runSelectionEdit } from "./selection-edit.js";
 import { runSemanticGardener, SEMANTIC_GARDENER_OUTPUT_SCHEMA } from "./semantic-gardener.js";
 import { findMarkdownProtectedRanges } from "./doc-state-mirror.js";
 import { runParagraphReflex, runWholeDocGardener } from "./local-reflex.js";
@@ -213,11 +214,13 @@ export async function runNotebookHarness(): Promise<void> {
     memory: await loadMemory(conn),
   };
   const inFlightControllers = new Map<string, AbortController>();
+  const selectionEditControllers = new Map<string, AbortController>();
+  const hasModelGrant = (profile?: string) => !profile || boot.grants.some(grant =>
+    grant.resource_pattern === `/models/${profile}` && grant.actions.includes("complete")
+    && grant.policy === "allow" && grant.revoked_at_ms === null
+    && (grant.expires_at_ms === null || grant.expires_at_ms > Date.now()));
   const scheduler = new NotebookScheduler(async (event, signal) => {
-    if (event.model_profile && !boot.grants.some(grant =>
-      grant.resource_pattern === `/models/${event.model_profile}` && grant.actions.includes("complete")
-      && grant.policy === "allow" && grant.revoked_at_ms === null
-      && (grant.expires_at_ms === null || grant.expires_at_ms > Date.now()))) {
+    if (!hasModelGrant(event.model_profile)) {
       return { suggestions: [], unavailable: true };
     }
     if (event.tier === "fast") {
@@ -261,7 +264,36 @@ export async function runNotebookHarness(): Promise<void> {
     });
     if (!event || (event.type === "vault.file" && msg.sender.kind !== "client")) continue;
     if (event.type === "editor.cancel_audit") scheduler.cancel(event.request_id);
-    else if (event.type === "editor.audit") {
+    else if (event.type === "editor.cancel_selection_edit") {
+      selectionEditControllers.get(event.request_id)?.abort();
+      selectionEditControllers.delete(event.request_id);
+    } else if (event.type === "editor.selection_edit") {
+      for (const prev of selectionEditControllers.values()) prev.abort();
+      selectionEditControllers.clear();
+      const controller = new AbortController();
+      selectionEditControllers.set(event.request_id, controller);
+      const signal = AbortSignal.any([conn.abortSignal, controller.signal]);
+      if (!hasModelGrant(event.model_profile)) {
+        selectionEditControllers.delete(event.request_id);
+        await serial(() => emitJournal(conn, state, "notebook.selection_edit.completed", {
+          request_id: event.request_id,
+          unavailable: true,
+        } as unknown as JsonValue));
+      } else {
+        void runSelectionEdit(
+          event,
+          (input, abort) => requestNotebookSelectionEdit(conn, input, abort, event.request_id, event.model_profile),
+          signal,
+        ).then(result => {
+          if (controller.signal.aborted || conn.abortSignal.aborted) return;
+          return serial(() => emitJournal(conn, state, "notebook.selection_edit.completed", result as unknown as JsonValue));
+        }).finally(() => {
+          if (selectionEditControllers.get(event.request_id) === controller) {
+            selectionEditControllers.delete(event.request_id);
+          }
+        }).catch(() => {});
+      }
+    } else if (event.type === "editor.audit") {
       void scheduler.submit(event, conn.abortSignal).then(result => {
         if (result) return serial(() => emitJournal(conn, state, "notebook.audit.completed", result as unknown as JsonValue));
       }).catch(() => {});
