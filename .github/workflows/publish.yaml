@@ -276,7 +276,9 @@ jobs:
         run: |
           set -eu
           for package in protocol harness-sdk client-sdk; do
-            test "$(npm view "@duya-ai/$package" dist-tags.latest)" = 0.1.1
+            latest="$(npm view "@duya-ai/$package" dist-tags.latest)"
+            echo "@duya-ai/$package latest=$latest"
+            test "$latest" = 0.1.1
           done
           mkdir "$RUNNER_TEMP/consumer"
           cd "$RUNNER_TEMP/consumer"
