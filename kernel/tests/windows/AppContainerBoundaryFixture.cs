@@ -2,11 +2,16 @@
 // Duya packages. No persistent trust, firewall or host permission changes.
 using System;
 using System.ComponentModel;
+using System.IO;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 
 public static class AppContainerBoundaryFixture {
+    [StructLayout(LayoutKind.Sequential)] struct SecurityAttributes {
+        public uint size; public IntPtr descriptor; public int inherit;
+    }
     [StructLayout(LayoutKind.Sequential)] struct SecurityCapabilities {
         public IntPtr Sid, Capabilities; public uint Count, Reserved;
     }
@@ -54,6 +59,8 @@ public static class AppContainerBoundaryFixture {
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool IsProcessInJob(IntPtr process,IntPtr job,out bool member);
     [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)] static extern bool CreateProcessW(string app,StringBuilder command,IntPtr processAttrs,IntPtr threadAttrs,bool inherit,uint flags,IntPtr env,string cwd,ref StartupEx startup,out ProcessInfo pi);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool CreatePipe(out IntPtr read,out IntPtr write,ref SecurityAttributes security,uint size);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetHandleInformation(IntPtr handle,uint mask,uint flags);
     [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle,uint ms);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint exit);
@@ -127,15 +134,16 @@ public static class AppContainerBoundaryFixture {
         byte[] sidBytes=new byte[new SecurityIdentifier(sidText).BinaryLength];
         new SecurityIdentifier(sidText).GetBinaryForm(sidBytes,0);
         GCHandle pin=GCHandle.Alloc(sidBytes,GCHandleType.Pinned);
-        IntPtr attrs=IntPtr.Zero,caps=IntPtr.Zero,opt=IntPtr.Zero,child=IntPtr.Zero,env=IntPtr.Zero,job=IntPtr.Zero;
+        IntPtr attrs=IntPtr.Zero,caps=IntPtr.Zero,opt=IntPtr.Zero,child=IntPtr.Zero,env=IntPtr.Zero,job=IntPtr.Zero,handleList=IntPtr.Zero;
+        IntPtr childRead=IntPtr.Zero,parentWrite=IntPtr.Zero,parentRead=IntPtr.Zero,childWrite=IntPtr.Zero;
         ProcessInfo pi=new ProcessInfo();
         bool initialized=false,exited=false;
         try {
             UIntPtr size=UIntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero,lpac?3:2,0,ref size);
+            InitializeProcThreadAttributeList(IntPtr.Zero,lpac?4:3,0,ref size);
             if(size==UIntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error(),"attribute list size");
             attrs=Marshal.AllocHGlobal(checked((int)size.ToUInt64()));
-            Check(InitializeProcThreadAttributeList(attrs,lpac?3:2,0,ref size),"attribute list");
+            Check(InitializeProcThreadAttributeList(attrs,lpac?4:3,0,ref size),"attribute list");
             initialized=true;
             SecurityCapabilities sc=new SecurityCapabilities{Sid=pin.AddrOfPinnedObject(),Capabilities=IntPtr.Zero,Count=0,Reserved=0};
             caps=Marshal.AllocHGlobal(Marshal.SizeOf(sc)); Marshal.StructureToPtr(sc,caps,false);
@@ -144,6 +152,15 @@ public static class AppContainerBoundaryFixture {
             AddAttribute(attrs,0x20009,caps,Marshal.SizeOf(sc),"security capabilities");
             if(lpac)AddAttribute(attrs,0x2000f,opt,4,"LPAC opt-out");
             AddAttribute(attrs,0x2000e,child,4,"restrict child processes");
+            var pipeSecurity=new SecurityAttributes{size=(uint)Marshal.SizeOf(typeof(SecurityAttributes)),inherit=1};
+            Check(CreatePipe(out childRead,out parentWrite,ref pipeSecurity,65536),"private input pipe");
+            Check(CreatePipe(out parentRead,out childWrite,ref pipeSecurity,65536),"private output pipe");
+            Check(SetHandleInformation(parentWrite,1,0),"noninheritable parent input");
+            Check(SetHandleInformation(parentRead,1,0),"noninheritable parent output");
+            handleList=Marshal.AllocHGlobal(IntPtr.Size*2);
+            Marshal.WriteIntPtr(handleList,0,childRead);
+            Marshal.WriteIntPtr(handleList,IntPtr.Size,childWrite);
+            AddAttribute(attrs,0x20002,handleList,IntPtr.Size*2,"exact inherited child handles");
             job=CreateJobObjectW(IntPtr.Zero,null);
             Check(job!=IntPtr.Zero,"job object");
             ExtendedLimits limits=new ExtendedLimits {basic=new BasicLimits{flags=0x2008,active=1}};
@@ -161,30 +178,48 @@ public static class AppContainerBoundaryFixture {
             }
             safeEnv.Append('\0');
             env=Marshal.StringToHGlobalUni(safeEnv.ToString());
-            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx))}, attributes=attrs };
+            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx)),flags=0x100,stdin=childRead,stdout=childWrite,stderr=childWrite}, attributes=attrs };
             // The host already selected the exact staged file; Node's default
             // main-module realpath walks C:\ metadata, which the container
             // correctly cannot enumerate. Do not grant drive-root ACLs.
             var cmd=new StringBuilder("\""+exe+"\" --preserve-symlinks-main \""+script+"\" "+(lpac?"blocked":"ordinary-container")+" \""+secret+"\" "+port+" \""+aap+"\"");
             // Suspended until exact token + job membership is confirmed.
-            // No handle inheritance at this initial boundary stage.
-            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,false,0x08080404,env,cwd,ref startup,out pi),"suspended LPAC Node");
+            // Inherit only the exact child pipe ends, not host handles.
+            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,true,0x08080404,env,cwd,ref startup,out pi),"suspended AppContainer Node");
+            CloseHandle(childRead);childRead=IntPtr.Zero;
+            CloseHandle(childWrite);childWrite=IntPtr.Zero;
             VerifyToken(pi.process,pin.AddrOfPinnedObject(),lpac);
             Check(AssignProcessToJobObject(job,pi.process),"assign LPAC to job before resume");
             bool member; Check(IsProcessInJob(pi.process,job,out member),"query job membership");
             if(!member)throw new InvalidOperationException("missing exact job membership");
-            Check(ResumeThread(pi.thread)!=UInt32.MaxValue,"resume verified LPAC");
+            using(var input=new FileStream(new SafeFileHandle(parentWrite,true),FileAccess.Write)){
+                parentWrite=IntPtr.Zero;
+                var packet=Encoding.UTF8.GetBytes("fixture-owned-stdin\n");
+                input.Write(packet,0,packet.Length);
+            }
+            Check(ResumeThread(pi.thread)!=UInt32.MaxValue,"resume verified AppContainer");
             if(WaitForSingleObject(pi.process,15000)!=0)throw new TimeoutException("LPAC fixture did not terminate");
             exited=true;
             uint code;Check(GetExitCodeProcess(pi.process,out code),"child exit");
+            using(var output=new FileStream(new SafeFileHandle(parentRead,true),FileAccess.Read)){
+                parentRead=IntPtr.Zero;
+                byte[] bytes=new byte[8193];int offset=0,n;
+                while(offset<bytes.Length&&(n=output.Read(bytes,offset,bytes.Length-offset))>0)offset+=n;
+                if(offset>8192)throw new InvalidOperationException("fixture receipt too large");
+                var receipt=Encoding.UTF8.GetString(bytes,0,offset);
+                if(code==0&&receipt!="fixture-owned-stdout\n")
+                    throw new InvalidOperationException("unexpected exact fixture receipt");
+                if(code!=0)Console.WriteLine("child diagnostic: "+receipt);
+            }
             return code;
         }finally{
             if(pi.process!=IntPtr.Zero&&!exited){TerminateProcess(pi.process,125);WaitForSingleObject(pi.process,3000);}
             if(pi.thread!=IntPtr.Zero)CloseHandle(pi.thread);
             if(pi.process!=IntPtr.Zero)CloseHandle(pi.process);
             if(job!=IntPtr.Zero)CloseHandle(job);
+            foreach(IntPtr h in new[]{childRead,parentWrite,parentRead,childWrite})if(h!=IntPtr.Zero)CloseHandle(h);
             if(initialized)DeleteProcThreadAttributeList(attrs);
-            foreach(IntPtr p in new[]{attrs,caps,opt,child,env})if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);
+            foreach(IntPtr p in new[]{attrs,caps,opt,child,env,handleList})if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);
             pin.Free();
         }
     }

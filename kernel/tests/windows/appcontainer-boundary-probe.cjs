@@ -7,6 +7,7 @@ const [mode,secret,port,aap]=process.argv.slice(2);
 const blocked=mode==="blocked"||mode==="ordinary-container";
 (async()=>{
   if(!blocked&&mode!=="control")process.exit(100);
+  if(blocked&&fs.readFileSync(0,"utf8")!=="fixture-owned-stdin\n")process.exit(27);
   try {
     const actual=fs.readFileSync(secret,"utf8");
     if(blocked||actual!=="fixture-only")process.exit(21);
@@ -30,5 +31,6 @@ const blocked=mode==="blocked"||mode==="ordinary-container";
   const result=spawnSync(process.execPath,["-e","process.exit(0)"],{stdio:"ignore",timeout:3000});
   if(blocked?(!result.error||Number(result.pid)>0):result.status!==0)process.exit(24);
   if(blocked?process.env.DUYA_SANDBOX_PARENT_SENTINEL!==undefined:process.env.DUYA_SANDBOX_PARENT_SENTINEL!=="fixture-only")process.exit(25);
+  if(blocked)fs.writeSync(1,"fixture-owned-stdout\n");
   process.exit(0);
 })().catch(()=>process.exit(99));
