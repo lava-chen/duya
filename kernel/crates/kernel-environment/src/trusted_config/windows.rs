@@ -93,21 +93,35 @@ pub struct WindowsStateRoot {
     _chain: Vec<File>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProvisionMode {
+    Existing,
+    IfMissing,
+    Fresh,
+}
+
 impl WindowsStateRoot {
     /// Open an existing root. No directory, configuration or database is
     /// created before endpoint admission. Strictly reject unfamiliar layouts.
     pub fn acquire(path: &Path) -> io::Result<Self> {
-        Self::open(path, false)
+        Self::open(path, ProvisionMode::Existing)
     }
 
     /// Provision only the final missing directory with a private protected
     /// ACL, after all existing parents have been verified and retained.
     /// Existing directories are never rewritten to force admission.
     pub fn acquire_or_create(path: &Path) -> io::Result<Self> {
-        Self::open(path, true)
+        Self::open(path, ProvisionMode::IfMissing)
     }
 
-    fn open(path: &Path, provision: bool) -> io::Result<Self> {
+    /// Create a fresh final directory, refusing any pre-existing directory.
+    /// This is intended for isolated diagnostics that must not open or write
+    /// an existing user's database, even if it has a valid private ACL.
+    pub fn create_new(path: &Path) -> io::Result<Self> {
+        Self::open(path, ProvisionMode::Fresh)
+    }
+
+    fn open(path: &Path, provision: ProvisionMode) -> io::Result<Self> {
         let (drive, names) = state_components(path)?;
         let volume = PathBuf::from(format!("{}:\\", char::from(drive)));
         let root = open_directory(&volume, AclPolicy::Ancestor)?;
@@ -133,12 +147,24 @@ impl WindowsStateRoot {
                 AclPolicy::Ancestor
             };
             let dir = match open_directory(&canonical, policy) {
-                Err(error) if leaf && provision && error.kind() == io::ErrorKind::NotFound => {
+                Ok(_) if leaf && provision == ProvisionMode::Fresh => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "diagnostic state root already exists",
+                    ));
+                }
+                Err(error)
+                    if leaf
+                        && provision != ProvisionMode::Existing
+                        && error.kind() == io::ErrorKind::NotFound =>
+                {
                     // A competing creator is not trusted by its success: always
                     // reopen and inspect the actual resulting object.
                     match create_private_directory(&canonical) {
                         Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e)
+                            if provision == ProvisionMode::IfMissing
+                                && e.kind() == io::ErrorKind::AlreadyExists => {}
                         Err(e) => return Err(e),
                     }
                     open_directory(&canonical, policy)?

@@ -4,6 +4,8 @@
 
 #[cfg(unix)]
 mod environment_worker;
+#[cfg(windows)]
+mod windows_owner_stdio;
 #[cfg(all(windows, test))]
 mod instance_lock;
 #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
@@ -67,6 +69,18 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     WindowsIpcSelfTestChild,
+    /// Native owner stdio health preflight with a new isolated state directory.
+    #[cfg(windows)]
+    WindowsOwnerStdioPreflight {
+        #[arg(long)]
+        data_dir: PathBuf,
+    },
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsOwnerStdioPreflightChild {
+        #[arg(long)]
+        data_dir: PathBuf,
+    },
     /// Execute one environment request over standard I/O.
     EnvironmentWorker,
     #[cfg(target_os = "linux")]
@@ -157,6 +171,20 @@ async fn main() {
         Command::WindowsIpcSelfTestChild => {
             if let Err(error) = kernel_local_ipc::windows_daemon_probe::run_child(env!("CARGO_PKG_VERSION")).await {
                 eprintln!("Windows IPC diagnostic child failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(windows)]
+        Command::WindowsOwnerStdioPreflight { data_dir } => {
+            if let Err(error) = windows_owner_stdio::run_parent(&data_dir).await {
+                eprintln!("Windows owner host preflight failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(windows)]
+        Command::WindowsOwnerStdioPreflightChild { data_dir } => {
+            if let Err(error) = windows_owner_stdio::run_child(&data_dir).await {
+                eprintln!("Windows owner host child failed: {error}");
                 std::process::exit(1);
             }
         }
