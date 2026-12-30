@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Diagnostic command failed at script line $LINENO" >&2' ERR
 umask 077
 export LC_ALL=C.UTF-8
 [[ $(id -u) == 0 && (-e /run/.containerenv || -e /.dockerenv) && $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]] || exit 2
@@ -22,7 +23,15 @@ for (const [tag,file] of [['POSTIN','rpm-after-install.sh'],['POSTUN','rpm-after
 }
 console.log('PASS: actual package scriptlets independently match pinned source bytes.');
 JS_SCRIPTLET
-[[ $(rpm -qp --nosignature --qf '[%{OPENPGP:pgpsig}\n]' "$path/$name") == '(none)' ]]
+# RPM4-built packages can omit the OPENPGP array entirely, while
+# RPM6-built unsigned packages may return (none). Require every modern
+# and legacy signature field to be empty/(none), never mask a signature.
+signature_fields='[%{OPENPGP:pgpsig}\n]%{RSAHEADER:pgpsig}\n%{DSAHEADER:pgpsig}\n%{SIGPGP:pgpsig}\n%{SIGGPG:pgpsig}\n'
+signatures=$(rpm -qp --nosignature --qf "$signature_fields" "$path/$name")
+if grep -Ev '^([[:space:]]*|\(none\)[[:space:]]*)$' <<< "$signatures"; then
+ echo 'FAIL: candidate already contains an RPM signature; refusing disposable signing'; exit 3
+fi
+echo 'PASS: all RPM signature tags absent before disposable signing.' 
 work=$(mktemp -d)
 trap 'gpgconf --homedir "$work/gpg" --kill gpg-agent || true; rm -rf "$work"' EXIT
 mkdir -m700 "$work/gpg" "$work/rpmdb"
