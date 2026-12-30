@@ -112,11 +112,17 @@ def checksig(path, db=None):
     return r.returncode, r.stdout + r.stderr
 
 def unsigned(path):
-    status, out = checksig(path)
-    siglines=[l for l in out.splitlines() if "signature" in l.lower()]
-    need(status in (0,1) and siglines and all("NOTFOUND" in l for l in siglines)
-         and "Header SHA256 digest: OK" in out and "Payload SHA256 digest: OK" in out,
-         "RPM is signed already, corrupt, or digest-only verification was inconclusive")
+    # RPM releases differ in whether they print NOTFOUND signature entries.
+    # Query all modern/legacy package-signature fields, then explicitly verify
+    # digests without asking for a signature on an intentionally unsigned candidate.
+    signature_fields="[%{OPENPGP:pgpsig}\n]%{RSAHEADER:pgpsig}\n%{DSAHEADER:pgpsig}\n%{SIGPGP:pgpsig}\n%{SIGGPG:pgpsig}\n"
+    signatures=cmd("rpm","-qp","--nosignature","--qf",signature_fields,path).stdout.splitlines()
+    need(all(item.strip()=="(none)" for item in signatures),"RPM already has an OpenPGP signature")
+    r=cmd("rpm","-Kv","--nosignature",path,check=False)
+    out=r.stdout+r.stderr
+    need(r.returncode==0 and "Header SHA256 digest: OK" in out and
+         ("Payload SHA256 digest: OK" in out or "Payload SHA256 ALT digest: OK" in out),
+         f"Candidate RPM failed unsigned digest verification: {out}")
     return out
 
 def public_key(fpr, target, env=None):
@@ -138,7 +144,7 @@ def verify_signed(path, key, db, primary, subfpr):
     keyid=subfpr[-16:].lower()
     need(status == 0 and len(ok)>=1 and all(re.search(r"(?:key id "+re.escape(keyid)+r"|key fingerprint: (?:"+primary.lower()+"|"+subfpr.lower()+r")): ok$", x) for x in ok)
          and all("NOTFOUND" in x or x.rstrip().endswith(": OK") for x in result.splitlines() if "signature" in x.lower())
-         and "Header SHA256 digest: OK" in result and "Payload SHA256 digest: OK" in result,
+         and "Header SHA256 digest: OK" in result and ("Payload SHA256 digest: OK" in result or "Payload SHA256 ALT digest: OK" in result),
          "RPM signature not positively validated by pinned key in the isolated RPM DB")
     signatures=cmd("rpm","-qp","--nosignature","--qf","[%{OPENPGP:pgpsig}\n]",path).stdout.lower().splitlines()
     need(len(signatures)==1 and re.search(r"key id "+keyid+r"$",signatures[0]),"RPM packet issuer differs from signing-only subkey")
