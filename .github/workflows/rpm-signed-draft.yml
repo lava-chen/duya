@@ -1,0 +1,42 @@
+name: Stage signed Linux RPM
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recover exact signed candidate and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          gh run download 52668711178 -R lava-chen/duya -n linux-rpm-candidate-1d93bdb61e159def6243aece034cddd081eafadb -D candidate
+          cd candidate
+          sha256sum -c SHA256SUMS
+          python3 - <<'PY'
+          from pathlib import Path
+          rpm = Path('DUYA-0.1.2-x86_64.rpm')
+          header = Path('../.github/rpm-delivery/signed-header.bin').read_bytes()
+          assert len(header) == 8192
+          with rpm.open('r+b') as f: f.write(header)
+          PY
+          echo '0e659f9ec819947db6f4eb3a1342c49df954659d29d96b515c27b9105fd4da37  DUYA-0.1.2-x86_64.rpm' | sha256sum -c -
+          cp ../resources/keys/DUYA-RPM-GPG-KEY.asc .
+          test "$(gpg --show-keys --with-colons DUYA-RPM-GPG-KEY.asc | awk -F: '$1=="fpr" {print $10;exit}')" = D0368A88658B1D9BAE0447DB7A318418FC72F17A
+          mkdir rpmdb
+          rpm --dbpath "$PWD/rpmdb" --initdb
+          rpm --dbpath "$PWD/rpmdb" --import DUYA-RPM-GPG-KEY.asc
+          rpm --dbpath "$PWD/rpmdb" --define '_pkgverify_level signature' -Kv DUYA-0.1.2-x86_64.rpm
+          test "$(rpm -qp --qf '%{VERSION} %{ARCH}' DUYA-0.1.2-x86_64.rpm)" = '0.1.2 x86_64'
+          sha256sum DUYA-0.1.2-x86_64.rpm DUYA-RPM-GPG-KEY.asc > SHA256SUMS.signed
+      - name: Create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create linux-rpm/v0.1.2 -R lava-chen/duya --verify-tag --draft --latest=false --title 'Duya Linux RPM 0.1.2' candidate/DUYA-0.1.2-x86_64.rpm candidate/DUYA-RPM-GPG-KEY.asc candidate/SHA256SUMS.signed
