@@ -93,7 +93,7 @@ impl OwnerRelay {
         // Native scope may hash/copy a bounded artifact and verify Authenticode.
         // These explicit local operations get a longer bounded deadline;
         // a lost receipt is still never retried.
-        let deadline=if matches!(op.as_str(),"windows.harness.inspect"|"windows.harness.install"|"windows.session.create"|"windows.session.resume"){Duration::from_secs(60)}else{DEADLINE};
+        let deadline=if matches!(op.as_str(),"windows.harness.inspect"|"windows.harness.install"|"windows.session.review"|"windows.session.create"|"windows.session.resume"){Duration::from_secs(60)}else{DEADLINE};
         self.pending.insert(id.clone(), Pending {request,bytes,deadline:Instant::now()+deadline});
         self.pending_bytes += bytes;
         Ok(())

@@ -249,7 +249,7 @@ impl WindowsLpacStage{
     /// Trusted-only launch of the exact staged Node, host bootstrap and
     /// approved bundle. Only the exact actor lease and required OS paths
     /// cross the environment. Child is suspended until token/job checks pass.
-    pub fn launch<'a>(&'a self,broker:&PrivateConsoleProof,actor:&str,lease:&str)->io::Result<WindowsLpacChild<'a>>{
+    pub fn launch_checked<'a>(&'a self,broker:&PrivateConsoleProof,actor:&str,lease:&str,mut still_authorized:impl FnMut(&str)->io::Result<()>)->io::Result<WindowsLpacChild<'a>>{
         broker.verify()?;
         let files=self.retain()?;
         let exe=files.0.verified_dos_launch_alias()?;
@@ -283,8 +283,9 @@ impl WindowsLpacStage{
         start.start.stdin=handles[0];start.start.stdout=handles[1];start.start.stderr=handles[2];
         start.attributes=attrs.as_ptr();
         let mut pi:ProcessInfo=unsafe {std::mem::zeroed()};
-        // Recheck exact broker and path proof immediately before spawn.
+        // Recheck exact broker, owner admission and path proof immediately before spawn.
         broker.verify()?;
+        still_authorized("before_create")?;
         check(unsafe {CreateProcessW(exe_w.as_ptr(),cmd.as_mut_ptr(),null_mut(),null_mut(),1,0x00080404,env.as_ptr().cast(),cwd_w.as_ptr(),&mut start.start,&mut pi)},"create suspended LPAC Node")?;
         let thread=owned(pi.thread,"LPAC primary thread")?;
         let mut suspended=Suspended{process:Some(owned(pi.process,"LPAC child process")?),thread};
@@ -295,6 +296,9 @@ impl WindowsLpacStage{
         let mut member=0;
         check(unsafe {IsProcessInJob(process.as_raw_handle(),job.as_raw_handle(),&mut member)},"verify native job membership")?;
         if member==0 {return Err(denied("LPAC child not in exact job"));}
+        // Revocation during suspended process creation must terminate the
+        // retained child without ever executing its entrypoint.
+        still_authorized("before_resume")?;
         if unsafe {ResumeThread(suspended.thread.as_raw_handle())}==u32::MAX{return Err(io::Error::last_os_error());}
         let process=suspended.process.take().unwrap();
         Ok(WindowsLpacChild{_files:files,process,job,stdin:Some(File::from(parent_write)),stdout:Some(File::from(parent_read)),stderr:Some(File::from(parent_error))})

@@ -60,20 +60,21 @@ pub(crate) async fn run_child(state:&Path,fixture:bool)->Result<(),Box<dyn std::
     WindowsStateRoot::acquire_or_create(&stage_parent)?;
     let broker=Arc::new(PrivateConsoleProof::create_dedicated()?);
     let owner=Arc::new(ScopedOwner{lease,host:host.clone(),package,publisher,build,broker,stage_parent,
-        pending:Mutex::new(None),admitted:Mutex::new(HashSet::new()),model_digests:tokio::sync::Mutex::new(HashMap::new())});
-    let shutdown=CancellationToken::new();host.spawn_scheduler_loop(shutdown.clone());
+        pending:Mutex::new(None),pending_session:Mutex::new(None),admitted:Mutex::new(HashSet::new()),model_digests:tokio::sync::Mutex::new(HashMap::new())});
+    let shutdown=CancellationToken::new();let scheduler=host.spawn_owned_scheduler_loop(shutdown.clone());
     run_verified_windows_scoped_owner_stream(host.clone(),proof,shutdown.clone(),owner.clone()).await;
-    shutdown.cancel();
-    let actors=owner.admitted.lock().map(|guard|guard.iter().cloned().collect::<Vec<_>>()).unwrap_or_default();
-    if !host.await_windows_scoped_exit(&actors,Duration::from_secs(8)).await{
+    host.revoke_windows_owner_generation();shutdown.cancel();
+    if !matches!(tokio::time::timeout(Duration::from_secs(8),scheduler).await,Ok(Ok(()))){return Err(std::io::Error::other("Windows scoped scheduler join unconfirmed").into());}
+    if !host.await_windows_owner_exit(Duration::from_secs(8)).await{
         return Err(std::io::Error::other("Windows scoped generation exit not confirmed").into());
     }
     Ok(())
 }
 struct Pending{token:String,source:PathBuf,preview:WindowsHarnessPreview}
+struct PendingSession{token:String,target:ReviewSession,model_digest:Option<[u8;32]>}
 struct ScopedOwner{
     lease:Arc<WindowsOwnedStateLease>,host:Arc<KernelHost>,package:Arc<InstalledProviderRoot>,publisher:[u8;32],build:&'static str,
-    broker:Arc<PrivateConsoleProof>,stage_parent:PathBuf,pending:Mutex<Option<Pending>>,admitted:Mutex<HashSet<String>>,
+    broker:Arc<PrivateConsoleProof>,stage_parent:PathBuf,pending:Mutex<Option<Pending>>,pending_session:Mutex<Option<PendingSession>>,admitted:Mutex<HashSet<String>>,
     // Exact route snapshot identity. No API key in owner responses, actor
     // env, receipts or logs. Changed profile requires a new owner generation.
     model_digests:tokio::sync::Mutex<HashMap<String,[u8;32]>>,
@@ -82,8 +83,11 @@ struct ScopedOwner{
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Install{token:String,integrity:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Cancel{token:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ArtifactId{id:String}
-#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct NewSession{id:String,integrity:String,model_resource:Option<String>,request_id:String}
-#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ResumeSession{actor_id:String,integrity:String,model_resource:Option<String>}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ReviewSession{id:String,integrity:String,model_resource:Option<String>,actor_id:Option<String>}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ConfirmSession{token:String,request_id:String}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ConfirmResume{token:String}
+struct NewSession{id:String,integrity:String,model_resource:Option<String>,request_id:String,review_digest:Option<[u8;32]>}
+struct ResumeSession{actor_id:String,integrity:String,model_resource:Option<String>,review_digest:Option<[u8;32]>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ConfigureModel{protocol:String,base_url:String,model:String,api_key:Option<String>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ListSessions{limit:Option<u32>,before_created_at_ms:Option<i64>,before_actor_id:Option<String>,status:Option<ActorStatus>}
 
@@ -137,14 +141,42 @@ impl ScopedOwner{
         let stage=verified.prepare_lpac_stage(&self.stage_parent,&entry,approved.preview().entry_sha256).map_err(|_|fail("Windows restricted stage preparation failed"))?;
         Ok(Arc::new(stage))
     }
-    async fn prepare_model(&self,approved:&WindowsHarnessPreview,resource:Option<&str>)->Result<Vec<GrantSpec>,KernelError>{
-        let Some(resource)=resource else{return Ok(vec![])};
+    fn exact_model_snapshot(&self,approved:&WindowsHarnessPreview,resource:&str)->Result<(Arc<kernel_drivers::model_service_routes::WindowsDirectModelSnapshot>,[u8;32]),KernelError>{
         if !approved.requests_default_model||!resource.starts_with("/models/")||resource.contains('*'){return Err(fail("Harness did not request the approved exact model"));}
         let lease=self.lease.borrow().map_err(|_|fail("Windows state lease unavailable"))?;
         let routes=ModelServiceRoutes::load_verified_windows(&lease).map_err(|_|fail("Windows direct model route configuration invalid"))?;
         let snapshot=Arc::new(routes.verified_windows_direct_snapshot(&lease,resource).map_err(|_|fail("Windows exact direct model is not configured"))?);
         let config=snapshot.configure_call("snapshot").map_err(|_|fail("Windows direct profile snapshot invalid"))?;
         let digest:[u8;32]=Sha256::digest(serde_json::to_vec(&config).map_err(|_|fail("Windows direct profile snapshot serialization failed"))?).into();
+        Ok((snapshot,digest))
+    }
+    fn review_session(&self,request:ReviewSession)->Result<JsonValue,KernelError>{
+        if !self.host.windows_owner_generation_live(){return Err(fail("Windows owner generation revoked"));}
+        if let Some(actor_id)=&request.actor_id{
+            let actor=self.record(actor_id).ok_or_else(||fail("Windows scoped session not found"))?;
+            if actor.metadata["windows_harness_id"].as_str()!=Some(request.id.as_str())||actor.metadata["windows_harness_integrity"].as_str()!=Some(request.integrity.as_str())||
+                actor.metadata["windows_model_resource"].as_str()!=request.model_resource.as_deref()||!matches!(actor.status,ActorStatus::Created|ActorStatus::Parked){
+                return Err(fail("Windows persisted session receipt, model or recovery state changed"));
+            }
+        }
+        let approved=self.load_approval(&request.id,&request.integrity)?;
+        let (model,digest)=if let Some(resource)=request.model_resource.as_deref(){
+            let (snapshot,digest)=self.exact_model_snapshot(approved.preview(),resource)?;
+            (Some(serde_json::json!({"resource":snapshot.resource(),"model":snapshot.model_name(),"protocol":snapshot.protocol_name()})),Some(digest))
+        }else{(None,None)};
+        let token=ulid::Ulid::new().to_string();
+        *self.pending_session.lock().map_err(|_|fail("Windows session review state poisoned"))?=Some(PendingSession{token:token.clone(),target:request,model_digest:digest});
+        Ok(serde_json::json!({"token":token,"artifact":approved.preview(),"model":model}))
+    }
+    fn consume_session_review(&self,token:&str,resume:bool)->Result<PendingSession,KernelError>{
+        let review=self.pending_session.lock().map_err(|_|fail("Windows session review state poisoned"))?.take().ok_or_else(||fail("Windows session review unavailable"))?;
+        if review.token!=token||review.target.actor_id.is_some()!=resume||!self.host.windows_owner_generation_live(){return Err(fail("Windows session confirmation mismatch or revoked"));}
+        Ok(review)
+    }
+    async fn prepare_model(&self,approved:&WindowsHarnessPreview,resource:Option<&str>,expected:Option<[u8;32]>)->Result<Vec<GrantSpec>,KernelError>{
+        let Some(resource)=resource else{if expected.is_some(){return Err(fail("Windows model review mismatch"));}return Ok(vec![])};
+        let (snapshot,digest)=self.exact_model_snapshot(approved,resource)?;
+        if expected!=Some(digest){return Err(fail("Windows model changed after exact session confirmation"));}
         let mut digests=self.model_digests.lock().await;
         match digests.get(resource){
             Some(value) if value==&digest=>{},Some(_)=>return Err(fail("Windows model profile changed; restart native owner before use")),
@@ -160,8 +192,16 @@ impl ScopedOwner{
         let id=format!("win_{}",kernel_core::sha256_hex(request.request_id.as_bytes()));
         if self.host.storage.get_actor(&id)?.is_some(){return Err(fail("Windows session request already exists; refresh sessions, do not replay"));}
         let approved=self.load_approval(&request.id,&request.integrity)?;
-        let grants=self.prepare_model(approved.preview(),request.model_resource.as_deref()).await?;
+        let grants=self.prepare_model(approved.preview(),request.model_resource.as_deref(),request.review_digest).await?;
+        #[cfg(feature="windows-runtime-fixture")]
+        if std::env::var("DUYA_TEST_SCOPED_PAUSE_PHASE").as_deref()==Ok("prepare"){
+            if let Some(marker)=std::env::var_os("DUYA_TEST_SCOPED_PAUSE_MARKER"){
+                let _=std::fs::write(marker,b"session prepare before stage");tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        }
+        if !self.host.windows_owner_generation_live(){return Err(fail("Windows owner revoked before preparation"));}
         let stage=self.prepare(&approved)?;
+        if !self.host.windows_owner_generation_live(){return Err(fail("Windows owner revoked before session admission"));}
         let p=approved.preview();
         let actor=self.host.storage.create_actor(CreateActorParams{actor_id:id.clone(),parent_actor_id:None,root_correlation_id:format!("win_{}",ulid::Ulid::new()),
             harness_spec:HarnessSpec::Template{name:p.harness_name.clone()},mounts:vec![],environment:None,grants,
@@ -181,8 +221,9 @@ impl ScopedOwner{
         // do not restart an Active/Starting unknown-effect generation here.
         if !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked){return Err(fail("Windows session is not safely resumable; inspect recovery status"));}
         let approved=self.load_approval(id,&request.integrity)?;
-        self.prepare_model(approved.preview(),request.model_resource.as_deref()).await?;
+        self.prepare_model(approved.preview(),request.model_resource.as_deref(),request.review_digest).await?;
         let stage=self.prepare(&approved)?;
+        if !self.host.windows_owner_generation_live(){return Err(fail("Windows owner revoked before resume"));}
         self.host.admit_windows_scoped_actor(&request.actor_id,request.model_resource,approved,stage,self.broker.clone()).await?;
         self.admitted.lock().map_err(|_|fail("Windows scoped admission state poisoned"))?.insert(request.actor_id.clone());
         Ok(serde_json::json!({"actor_id":actor.actor_id,"status":actor.status,"cp_seq":actor.latest_cp_seq}))
@@ -232,8 +273,22 @@ impl WindowsScopedOwnerControl for ScopedOwner{
                 },
                 "windows.models.list"=>{if payload!=serde_json::json!({}){return Err(fail("invalid model list request"));}self.list_models()},
                 "windows.models.configure"=>self.configure_model(parse(payload)?),
-                "windows.session.create"=>self.create(parse(payload)?).await,
-                "windows.session.resume"=>self.resume(parse(payload)?).await,
+                "windows.session.review"=>self.review_session(parse(payload)?),
+                "windows.session.cancel"=>{
+                    let request:Cancel=parse(payload)?;
+                    let mut pending=self.pending_session.lock().map_err(|_|fail("Windows session review state poisoned"))?;
+                    if pending.as_ref().is_some_and(|v|v.token==request.token){pending.take();Ok(serde_json::json!({"cancelled":true}))}else{Err(fail("Windows session review identity invalid"))}
+                },
+                "windows.session.create"=>{
+                    let request:ConfirmSession=parse(payload)?;
+                    let review=self.consume_session_review(&request.token,false)?;
+                    self.create(NewSession{id:review.target.id,integrity:review.target.integrity,model_resource:review.target.model_resource,request_id:request.request_id,review_digest:review.model_digest}).await
+                },
+                "windows.session.resume"=>{
+                    let request:ConfirmResume=parse(payload)?;
+                    let review=self.consume_session_review(&request.token,true)?;
+                    self.resume(ResumeSession{actor_id:review.target.actor_id.ok_or_else(||fail("missing reviewed Actor"))?,integrity:review.target.integrity,model_resource:review.target.model_resource,review_digest:review.model_digest}).await
+                },
                 "actors.list"=>{
                     let p:ListSessions=parse(payload)?;
                     let before=match(p.before_created_at_ms,p.before_actor_id.as_deref()){

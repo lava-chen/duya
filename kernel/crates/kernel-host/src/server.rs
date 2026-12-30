@@ -651,12 +651,15 @@ async fn run_verified_windows_owner_with_ingress(
     let (stream, owner_loss) = authenticated.into_connection();
     let connection_shutdown = shutdown.child_token();
     let monitor_shutdown = connection_shutdown.clone();
+    let scoped_generation=scoped.is_some();
+    let owner_host=host.clone();
     let watch = tokio::spawn(async move {
         tokio::select! {
             _ = monitor_shutdown.cancelled() => {},
-            _ = owner_loss => monitor_shutdown.cancel(),
+            _ = owner_loss => {if scoped_generation{owner_host.revoke_windows_owner_generation();}monitor_shutdown.cancel();},
         }
     });
+    let host_for_scope_shutdown=host.clone();
     handle_local_stream(
         host,
         stream,
@@ -667,6 +670,7 @@ async fn run_verified_windows_owner_with_ingress(
         scoped,
     )
     .await;
+    if scoped_generation{host_for_scope_shutdown.revoke_windows_owner_generation();}
     connection_shutdown.cancel();
     let _ = watch.await;
 }
@@ -828,7 +832,19 @@ pub(crate) async fn run_windows_lpac_harness_preflight(
             approved.verify_enabled()?;
             if approved.preview().entry_sha256!=stage.bundle_digest(){return Err(std::io::Error::other("Windows stage approval mismatch"));}
         } else if !cfg!(feature="windows-runtime-fixture"){return Err(std::io::Error::other("Windows actor approval missing"));}
-        stage.launch(&broker,&actor_id,&lease_token)
+        stage.launch_checked(&broker,&actor_id,&lease_token,|phase|{
+            #[cfg(feature="windows-runtime-fixture")]
+            if std::env::var("DUYA_TEST_SCOPED_PAUSE_PHASE").as_deref()==Ok(phase){
+                if let Some(marker)=std::env::var_os("DUYA_TEST_SCOPED_PAUSE_MARKER"){
+                    let _=std::fs::write(marker,b"verified suspended process, not resumed");
+                    let limit=std::time::Instant::now()+std::time::Duration::from_secs(30);
+                    while !shutdown.is_cancelled()&&std::time::Instant::now()<limit{std::thread::sleep(std::time::Duration::from_millis(20));}
+                }
+            }
+            let _=phase;
+            if shutdown.is_cancelled(){return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Windows owner revoked before native launch"));}
+            Ok(())
+        })
     })?;
     let (write,read,mut error)=child.take_pipes()?;
     let connection_shutdown=shutdown.child_token();
@@ -979,8 +995,9 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
                 health.sandbox_mode=Some("enforce".into());health.sandbox_backend=Some("lpac-registryRead".into());
                 send_ok(&out_tx,id,serde_json::to_value(health).unwrap());continue;
             }
-            if matches!(op.as_str(),"windows.harness.inspect"|"windows.harness.install"|"windows.harness.cancel"|"windows.harness.list"|"windows.harness.disable"|"windows.session.create"|"windows.session.resume"|"windows.models.list"|"windows.models.configure"|"actors.list"){
-                match control.call(&op,payload).await{Ok(result)=>send_ok(&out_tx,id,result),Err(error)=>send_err(&out_tx,id,error)}
+            if matches!(op.as_str(),"windows.harness.inspect"|"windows.harness.install"|"windows.harness.cancel"|"windows.harness.list"|"windows.harness.disable"|"windows.session.review"|"windows.session.cancel"|"windows.session.create"|"windows.session.resume"|"windows.models.list"|"windows.models.configure"|"actors.list"){
+                let result=tokio::select!{biased;_ = shutdown.cancelled()=>break,result=control.call(&op,payload)=>result};
+                match result{Ok(result)=>send_ok(&out_tx,id,result),Err(error)=>send_err(&out_tx,id,error)}
                 continue;
             }
             let exact=payload.get("actor_id").and_then(|v|v.as_str()).is_some_and(|actor|control.allows_actor(&op,actor));

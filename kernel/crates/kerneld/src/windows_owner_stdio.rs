@@ -102,7 +102,14 @@ pub(crate) async fn run_parent_with_child(state:&Path, child_command:&str) -> Re
                         relay.admit(&call, bytes.len())?;
                         write_bounded(pipe.get_mut(), &bytes).await?;
                     }
-                    None => eof = true,
+                    None => {
+                        // Scoped owner disconnected during a pending call:
+                        // no caller remains to receive the result. Kill the
+                        // exact retained child through TrustedBridge Drop;
+                        // do not wait for preparation to arm a late launch.
+                        if child_command.starts_with("windows-scoped-owner")&&!relay.is_idle(){return Err(io::Error::other("scoped owner lost pending receipt; exact child stopped").into());}
+                        eof=true;
+                    },
                 }
             }
         }

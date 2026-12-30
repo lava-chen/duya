@@ -61,7 +61,13 @@ try{
   await assert.rejects(install(await review()),denied);
   await assert.rejects(client.call("windows.session.create",{id:approval.id,integrity:approval.integrity,model_resource:"/models/forbidden",request_id:randomUUID()}),denied);
   await assert.rejects(client.call("windows.session.create",{id:approval.id,integrity:approval.integrity,model_resource:null,request_id:randomUUID(),grants:[{}]}),denied);
-  const request={id:approval.id,integrity:approval.integrity,model_resource:null,request_id:randomUUID()};
+  const target={id:approval.id,integrity:approval.integrity,model_resource:null,actor_id:null};
+  await assert.rejects(client.call("windows.session.review",{...target,model_resource:"/models/forbidden"}),denied);
+  const cancelledSession=await client.call("windows.session.review",target);
+  await client.call("windows.session.cancel",{token:cancelledSession.token});
+  await assert.rejects(client.call("windows.session.create",{token:cancelledSession.token,request_id:randomUUID()}),denied);
+  const acceptedSession=await client.call("windows.session.review",target);
+  const request={token:acceptedSession.token,request_id:randomUUID()};
   const session=await client.call("windows.session.create",request);
   const actor_id=session.actor_id;
   await assert.rejects(client.call("windows.session.create",request),denied);
@@ -78,15 +84,15 @@ try{
   assert.equal((await list())[0].preview.integrity,approval.integrity);
   assert.equal((await client.call("actors.get",{actor_id})).actor.latest_cp_seq,1);
   assert.equal((await client.call("actors.list",{})).actors.some(actor=>actor.actor_id===actor_id),true);
-  await assert.rejects(client.call("windows.session.resume",{actor_id,integrity:approval.integrity,model_resource:null}),denied);
+  await assert.rejects(client.call("windows.session.review",{...target,actor_id}),denied);
   const disabled=await client.call("windows.harness.disable",{id:approval.id});
   assert.equal(disabled.disabled,true);assert.equal(disabled.processes_stopped,true);
-  await assert.rejects(client.call("windows.session.create",{...request,request_id:randomUUID()}),denied);
+  await assert.rejects(client.call("windows.session.review",target),denied);
   await close();
   await open();
   assert.equal((await list())[0].enabled,false);
   assert.equal((await client.call("actors.get",{actor_id})).actor.latest_cp_seq,1);
-  await assert.rejects(client.call("windows.session.create",{...request,request_id:randomUUID()}),denied);
+  await assert.rejects(client.call("windows.session.review",target),denied);
   await close();
   console.log("PASS: actual fixture-signed installed native owner → review/cancel/mutation checks → durable approved artifact → LPAC SDK → journal → restart and disabled receipt; unsupported authority denied.");
 }finally{

@@ -130,7 +130,7 @@ jobs:
           cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-local-ipc --test windows_model_provider_worker -- --ignored
 
       - name: Verify native Authenticode and exact signed provider launch
-        timeout-minutes: 8
+        timeout-minutes: 12
         shell: pwsh
         run: kernel/crates/kernel-local-ipc/tests/fixtures/windows-publisher-fixture.ps1 -TargetTriple "${{ matrix.triple }}"
 

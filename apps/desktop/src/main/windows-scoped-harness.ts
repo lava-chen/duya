@@ -9,6 +9,7 @@ import {connectOwnedStdioPreflight,type KernelClient} from "@duya-ai/client-sdk"
 import type {ActorRecord,JournalEvent,JsonValue} from "@duya-ai/protocol";
 import type {WindowsScopedArtifact,WindowsScopedModel,WindowsScopedSnapshot} from "../shared/ipc-contract";
 type Owner=Electron.WebFrameMain;
+type SessionReview={token:string;artifact:WindowsScopedArtifact;model:WindowsScopedModel|null};
 type Bound={owner:Owner;client:KernelClient;child:ChildProcessWithoutNullStreams;watch?:Awaited<ReturnType<KernelClient["journal"]["watch"]>>;watchActor?:string};
 const identifier=(value:unknown):value is string=>typeof value==="string"&&/^[a-zA-Z0-9_.:-]{1,128}$/.test(value);
 const label=(value:string)=>value.replace(/[\p{Cc}\p{Cf}]/gu," ").slice(0,240);
@@ -75,15 +76,15 @@ export function createWindowsScopedHarness(options:{current:()=>BrowserWindow|un
       call<{actors:ActorRecord[]}>(bound,"actors.list",{}),
     ]);return {...harnesses,...models,...actors};
   }
-  async function confirmModel(bound:Bound,artifact:WindowsScopedArtifact,resource:string|null){
-    if(resource===null)return true;
-    if(!artifact.requestsDefaultModel)throw deny("This Harness did not request model access");
-    const models=await call<{models:WindowsScopedModel[]}>(bound,"windows.models.list",{});
-    const model=models.models.find(item=>item.resource===resource);if(!model)throw deny("The exact selected direct model is not configured");
+  async function confirmModel(bound:Bound,review:SessionReview){
+    if(!review.model)return true;
+    if(!review.artifact.requestsDefaultModel)throw deny("This Harness did not request model access");
     const win=live(bound.owner);if(!win)throw deny("Owner changed");
-    const result=await dialog.showMessageBox(win,{type:"question",title:"Allow model access?",message:`Allow ${label(artifact.name)} to use ${label(model.model)}?`,
-      detail:"This session may send its conversation to this exact configured model. No filesystem, network, shell or additional provider grants are included.",buttons:["Cancel","Allow for this session"],defaultId:0,cancelId:0,noLink:true});
-    if(active!==bound||!live(bound.owner))throw deny("Owner changed during model approval");return result.response===1;
+    const result=await dialog.showMessageBox(win,{type:"question",title:"Allow model access?",message:`Allow ${label(review.artifact.name)} to use ${label(review.model.model)}?`,
+      detail:`Exact configured resource: ${label(review.model.resource)} (${label(review.model.protocol)}). This session may send its conversation to that model. No filesystem, network, shell or additional provider grants are included.`,buttons:["Cancel","Allow for this session"],defaultId:0,cancelId:0,noLink:true});
+    if(active!==bound||!live(bound.owner))throw deny("Owner changed during model approval");
+    if(result.response!==1)await call(bound,"windows.session.cancel",{token:review.token});
+    return result.response===1;
   }
   async function invoke(owner:Owner,action:unknown,args:unknown[]){
     if(typeof action!=="string")throw deny("Invalid scoped operation");
@@ -123,15 +124,20 @@ export function createWindowsScopedHarness(options:{current:()=>BrowserWindow|un
       case "create":return exclusive(async()=>{
         const [id,resource]=args;if(args.length!==2||!identifier(id)||(resource!==null&&typeof resource!=="string"))throw deny("Invalid session request");
         const item=(await snapshot(bound)).harnesses.find(v=>v.preview.id===id&&v.enabled);if(!item)throw deny("Artifact not enabled");
-        if(!await confirmModel(bound,item.preview,resource as string|null))return null;
-        return call(bound,"windows.session.create",{id,integrity:item.preview.integrity,model_resource:resource as string|null,request_id:randomUUID()});
+        const review=await call<SessionReview>(bound,"windows.session.review",{id,integrity:item.preview.integrity,model_resource:resource as string|null,actor_id:null});
+        if(review.artifact.id!==id||review.artifact.integrity!==item.preview.integrity||(review.model?.resource??null)!==resource)throw deny("Session review confirmation mismatch");
+        if(!await confirmModel(bound,review))return null;
+        return call(bound,"windows.session.create",{token:review.token,request_id:randomUUID()});
       });
       case "resume":return exclusive(async()=>{
         const [actorId]=args;if(args.length!==1||!identifier(actorId))throw deny("Invalid session identity");
         const {actor}=await call<{actor:ActorRecord}>(bound,"actors.get",{actor_id:actorId});const metadata=actor.metadata as Record<string,JsonValue>;
         const item=(await snapshot(bound)).harnesses.find(v=>v.enabled&&v.preview.id===metadata.windows_harness_id&&v.preview.integrity===metadata.windows_harness_integrity);if(!item)throw deny("Prior exact receipt is no longer enabled");
-        const resource=typeof metadata.windows_model_resource==="string"?metadata.windows_model_resource:null;if(!await confirmModel(bound,item.preview,resource))return false;
-        await call(bound,"windows.session.resume",{actor_id:actorId,integrity:item.preview.integrity,model_resource:resource});return true;
+        const resource=typeof metadata.windows_model_resource==="string"?metadata.windows_model_resource:null;
+        const review=await call<SessionReview>(bound,"windows.session.review",{id:item.preview.id,integrity:item.preview.integrity,model_resource:resource,actor_id:actorId});
+        if(review.artifact.id!==item.preview.id||review.artifact.integrity!==item.preview.integrity||(review.model?.resource??null)!==resource)throw deny("Resume review confirmation mismatch");
+        if(!await confirmModel(bound,review))return false;
+        await call(bound,"windows.session.resume",{token:review.token});return true;
       });
       case "send":{
         const [actorId,text]=args;if(args.length!==2||!identifier(actorId)||typeof text!=="string"||!text.trim()||text.length>16000)throw deny("Invalid session message");
