@@ -6,6 +6,8 @@
 mod environment_worker;
 #[cfg(windows)]
 mod windows_owner_stdio;
+#[cfg(any(windows, test))]
+mod owner_relay;
 #[cfg(windows)]
 mod windows_installed_package;
 #[cfg(all(windows, test))]

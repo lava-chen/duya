@@ -50,6 +50,8 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::tests
       - name: Check instance lease exclusion and released lease
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --bin duya-kerneld instance_lock
+      - name: Verify private owner bounded multiplex and watch correlation
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --bin duya-kerneld owner_relay
       - name: Confirm product Serve remains unavailable and IPC diagnostic works
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --test windows_daemon_preflight
       - name: Check authenticated owner connection to actual host wire protocol
@@ -115,6 +117,7 @@ jobs:
           cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-local-ipc
           cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-drivers --lib model_service_routes::tests
           cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-host --lib next_live_delta
+          cargo test --manifest-path kernel/Cargo.toml --locked -p kerneld --bin duya-kerneld owner_relay
       - uses: actions/setup-node@v4
         with:
           node-version: 22

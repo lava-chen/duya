@@ -30,8 +30,10 @@ pub async fn run(node: &Path, worker: &Path) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput,
             "model bridge requires absolute Node and worker files"));
     }
-    let mut server = AuthenticatedBridgeServer::from_inherited_stdin()?;
-    let owner_loss = server.owner_exit_watch()?;
+    let mut server = AuthenticatedBridgeServer::from_inherited_stdin()
+        .map_err(|err| io::Error::new(err.kind(), format!("private bridge inherited owner bootstrap: {err}")))?;
+    let owner_loss = server.owner_exit_watch()
+        .map_err(|err| io::Error::new(err.kind(), format!("private bridge owner monitor: {err}")))?;
     tokio::pin!(owner_loss);
     let mut command = Command::new(node);
     command.arg(worker).arg("--kernel-private-stdio").env_clear();
@@ -42,7 +44,8 @@ pub async fn run(node: &Path, worker: &Path) -> io::Result<()> {
         }
     }
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped())
-        .stderr(Stdio::inherit()).kill_on_drop(true).spawn()?;
+        .stderr(Stdio::inherit()).kill_on_drop(true).spawn()
+        .map_err(|err| io::Error::new(err.kind(), format!("private bridge Node process spawn: {err}")))?;
     let mut input = child.stdin.take().ok_or_else(|| io::Error::other("worker input missing"))?;
     let mut output = BufReader::new(child.stdout.take().ok_or_else(|| io::Error::other("worker output missing"))?);
     let mut route: Option<BridgeRoute> = None;

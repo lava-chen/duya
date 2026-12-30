@@ -50,3 +50,37 @@ test("actual Windows owner stdio carries multiple SDK requests on one trusted ch
   const [code] = await finished;
   assert.equal(code, 0, stderr);
 });
+
+test("owned stdio routes correlated exact watch pushes and fails closed on late unbound push", { timeout: 8000 }, async t => {
+  const child = childFixture(`
+    const rl=require("node:readline").createInterface({input:process.stdin});
+    const send=(frame)=>process.stdout.write(JSON.stringify(frame)+"\\n");
+    rl.on("line",raw=>{
+      const call=JSON.parse(raw);
+      if(call.op==="journal.watch"){
+        send({frame:"reply",id:call.id,ok:true,result:{subscription_id:"sub"}});
+        send({frame:"push",kind:"journal_event",subscription_id:"sub",event:{actor_id:"actor",seq:1}});
+        send({frame:"push",kind:"delta",actor_id:"actor",call_id:"c1",chunk_index:0,data:{text:"fixture"}});
+      }else if(call.op==="journal.unwatch"){
+        send({frame:"reply",id:call.id,ok:true,result:{ok:true}});
+        setTimeout(()=>send({frame:"push",kind:"journal_event",subscription_id:"sub",event:{actor_id:"actor",seq:2}}),10);
+      }
+    });
+  `);
+  t.after(()=>child.kill());
+  const client=await connectOwnedStdioPreflight(child);
+  const events=[], deltas=[];
+  const watch=await client.journal.watch({actor_id:"actor",from_seq:0,include_ephemeral:true},{
+    onEvent:event=>events.push(event.seq),onDelta:event=>deltas.push(event.data.text),
+  });
+  assert.equal(watch.subscriptionId,"sub");
+  // Allow asynchronous split OS pipe chunks to reach the SDK.
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert.deepEqual(events,[1]);
+  assert.deepEqual(deltas,["fixture"]);
+  const closed=new Promise(resolve=>client.onClose(resolve));
+  await watch.unwatch();
+  await closed;
+  assert.deepEqual(events,[1]);
+  await assert.rejects(client.health(),/closed/);
+});

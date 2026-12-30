@@ -230,3 +230,18 @@ actor grant/lease checks still apply. The test drives the actual Harness SDK
 with a denied grantless actor and an allowed exact grant, then verifies
 streamed output, journal and usage against the controlled provider. Product
 Serve, arbitrary third-party Harness sandbox and live model API use remain gated.
+
+### Bounded private owner relay
+
+The native owner stdio relay and actual Node Client SDK now support bounded
+multiplexed correlated replies, exact actor watch subscriptions, bounded
+early journal events, and actor-scoped ephemeral pushes. Unknown subscription,
+wrong actor, duplicate receipt/call ID, reverse call, overlarge frame/backlog
+or an overdue call closes the generation; no automatic replay or network
+fallback. Exact-only watches intentionally do not admit descendant watches
+until lineage verification is separately connected. Current native owner
+control remains health-only (no new owner operation permission granted).
+The SDK tests mock a correlated watch and verify late unbound push rejection;
+native fixture tests cover finite pending/early bounds and out-of-order
+correlation. Actual authorized owner watch and Main-to-renderer event handoff
+remain next stages.

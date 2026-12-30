@@ -9,6 +9,9 @@ const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_IN_FLIGHT = 16;
 const MAX_IN_FLIGHT_BYTES = 8 * 1024 * 1024;
 const CALL_DEADLINE_MS = 25_000;
+const MAX_WATCHES = 16;
+const MAX_IDS = 65536;
+const validId = value => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 
 /** Development-only: connect to the native Windows owner stdio preflight. */
 export async function connectOwnedStdioPreflight(child) {
@@ -25,6 +28,8 @@ class OwnedStdioTransport {
     }
     this.child = child;
     this.pending = new Map();
+    this.seen = new Set();
+    this.watches = new Map();
     this.pendingBytes = 0;
     this.parts = [];
     this.bytes = 0;
@@ -69,16 +74,40 @@ class OwnedStdioTransport {
         this.parts = [];
         this.bytes = 0;
         const frame = JSON.parse(this.decoder.decode(line));
-        const pending = frame?.frame === "reply" && this.pending.get(frame.id);
-        if (!pending || typeof frame.ok !== "boolean" ||
-            (frame.ok && frame.error != null) ||
-            (!frame.ok && (frame.error == null || frame.result != null))) {
-          throw new Error("Invalid correlated owner receipt");
+        if (frame?.frame === "push") {
+          if (frame.kind === "journal_event") {
+            const watch = this.watches.get(frame.subscription_id);
+            if (!watch || frame.event?.actor_id !== watch.actorId ||
+                !Number.isSafeInteger(frame.event?.seq) || frame.event.seq < 0) {
+              throw new Error("Unbound owner journal push");
+            }
+          } else if (frame.kind === "delta" || frame.kind === "ephemeral") {
+            if (![...this.watches.values()].some(w => w.actorId === frame.actor_id && w.ephemeral)) {
+              throw new Error("Unbound owner ephemeral push");
+            }
+          } else {
+            throw new Error("Unsupported owner push");
+          }
+          this.onFrame(frame);
+        } else {
+          const pending = frame?.frame === "reply" && this.pending.get(frame.id);
+          if (!pending || typeof frame.ok !== "boolean" ||
+              (frame.ok && frame.error != null) ||
+              (!frame.ok && (frame.error == null || frame.result != null))) {
+            throw new Error("Invalid correlated owner receipt");
+          }
+          if (frame.ok && pending.watch) {
+            const sid = frame.result?.subscription_id;
+            if (!validId(sid) || this.watches.has(sid)) throw new Error("Invalid owner watch receipt");
+            this.watches.set(sid, pending.watch);
+          } else if (frame.ok && pending.unwatch) {
+            this.watches.delete(pending.unwatch);
+          }
+          clearTimeout(pending.timer);
+          this.pending.delete(frame.id);
+          this.pendingBytes -= pending.bytes;
+          this.onFrame(frame);
         }
-        clearTimeout(pending.timer);
-        this.pending.delete(frame.id);
-        this.pendingBytes -= pending.bytes;
-        this.onFrame(frame);
       }
       start = stop;
     }
@@ -86,8 +115,25 @@ class OwnedStdioTransport {
 
   async send(frame) {
     if (this.closed || !this.child.stdin.writable) throw new Error("Owner connection closed");
-    if (frame?.frame !== "call" || typeof frame.id !== "string" || this.pending.has(frame.id)) {
+    if (frame?.frame !== "call" || frame.epoch != null || !validId(frame.id) ||
+        this.seen.has(frame.id) || this.seen.size >= MAX_IDS) {
       throw new Error("Invalid or duplicate owner call");
+    }
+    let watch, unwatch;
+    if (frame.op === "journal.watch") {
+      const req = frame.payload;
+      const pendingWatches = [...this.pending.values()].filter(p => p.watch).map(p => p.watch);
+      if (!validId(req?.actor_id) || req?.include_children ||
+          this.watches.size + pendingWatches.length >= MAX_WATCHES ||
+          [...this.watches.values(), ...pendingWatches].some(w => w.actorId === req.actor_id)) {
+        throw new Error("Only bounded exact actor watches are admitted");
+      }
+      watch = { actorId: req.actor_id, ephemeral: Boolean(req.include_ephemeral) };
+    } else if (frame.op === "journal.unwatch") {
+      unwatch = frame.payload?.subscription_id;
+      if (!this.watches.has(unwatch) || [...this.pending.values()].some(p => p.unwatch === unwatch)) {
+        throw new Error("Invalid owner unwatch");
+      }
     }
     const bytes = Buffer.from(JSON.stringify(frame) + "\n", "utf8");
     if (bytes.length > MAX_FRAME_BYTES || this.pending.size >= MAX_IN_FLIGHT ||
@@ -95,7 +141,8 @@ class OwnedStdioTransport {
       throw new Error("Owner transport admission limit");
     }
     const timer = setTimeout(() => this.fail(), CALL_DEADLINE_MS);
-    this.pending.set(frame.id, { bytes: bytes.length, timer });
+    this.seen.add(frame.id);
+    this.pending.set(frame.id, { bytes: bytes.length, timer, watch, unwatch });
     this.pendingBytes += bytes.length;
     try {
       await new Promise((resolve, reject) => this.child.stdin.write(bytes, error => error ? reject(error) : resolve()));
@@ -117,6 +164,8 @@ class OwnedStdioTransport {
     this.closed = true;
     for (const { timer } of this.pending.values()) clearTimeout(timer);
     this.pending.clear();
+    this.seen.clear();
+    this.watches.clear();
     this.pendingBytes = 0;
     this.parts = [];
     this.bytes = 0;

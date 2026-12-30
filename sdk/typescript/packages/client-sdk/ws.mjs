@@ -222,8 +222,12 @@ export class KernelClient {
 
   journal = {
     watch: async (req, { onEvent, onDelta, onEphemeral } = {}) => {
-      const delta = onDelta && (event => onDelta(event));
-      const ephemeral = onEphemeral && (event => onEphemeral(event));
+      // Exact actor watches must not receive best-effort deltas from another
+      // active watch on the same owner connection. Descendant watches retain
+      // the existing host-authorized behavior.
+      const matches = event => req.include_children || event.actor_id === req.actor_id;
+      const delta = onDelta && (event => { if (matches(event)) onDelta(event); });
+      const ephemeral = onEphemeral && (event => { if (matches(event)) onEphemeral(event); });
       if (delta) this._deltaHandlers.add(delta);
       if (ephemeral) this._ephemeralHandlers.add(ephemeral);
       const dispose = () => {
