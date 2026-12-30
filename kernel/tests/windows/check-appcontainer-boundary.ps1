@@ -33,31 +33,7 @@ try {
   $env:DUYA_SANDBOX_PARENT_SENTINEL = "fixture-only"
   & $node $probe control $secret $port
   if($LASTEXITCODE -ne 0){throw "unrestricted positive control failed: $LASTEXITCODE"}
-  try {
-    $code = [AppContainerBoundaryFixture]::Run($sid,$node,$probe,$secret,$port,$stage,$env:SystemRoot)
-  } catch {
-    Write-Output ("Original staging launch: "+$_.Exception.InnerException.Message)
-    # Same security policy, designated per-container native profile location;
-    # only the staged disposable copy changes. Never loosen token or host ACL.
-    $profilePath = [AppContainerBoundaryFixture]::ProfileFolder($sid)
-    $profileStage = Join-Path $profilePath ("duya-ci-runtime-"+[guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $profileStage | Out-Null
-    $nativeNode = Join-Path $profileStage "node.exe"
-    $nativeProbe = Join-Path $profileStage "probe.cjs"
-    Copy-Item $node $nativeNode
-    Copy-Item $probe $nativeProbe
-    foreach($file in @($nativeNode,$nativeProbe)) {
-      $fileAcl = [Security.AccessControl.FileSecurity]::new()
-      $fileAcl.SetOwner($user)
-      $fileAcl.SetAccessRuleProtection($true,$false)
-      $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,"FullControl","Allow"))
-      $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),"ReadAndExecute","Allow"))
-      Set-Acl -LiteralPath $file -AclObject $fileAcl
-    }
-    & $nativeNode $nativeProbe control $secret $port
-    if($LASTEXITCODE -ne 0){throw "profile-staged positive control failed: $LASTEXITCODE"}
-    $code = [AppContainerBoundaryFixture]::Run($sid,$nativeNode,$nativeProbe,$secret,$port,$profileStage,$env:SystemRoot)
-  }
+  $code = [AppContainerBoundaryFixture]::Run($sid,$node,$probe,$secret,$port,$stage,$env:SystemRoot)
   if($code -ne 0){throw "LPAC boundary fixture failed with exit $code"}
   if([IO.File]::ReadAllText($secret) -ne "fixture-only"){throw "unexpected file modification"}
   Write-Output "PASS: native zero-capability LPAC verified before execution; Node direct file read/write, loopback TCP, child process and parent environment denied."

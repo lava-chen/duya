@@ -139,7 +139,18 @@ public static class AppContainerBoundaryFixture {
             ExtendedLimits limits=new ExtendedLimits {basic=new BasicLimits{flags=0x2008,active=1}};
             Check(SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(limits)),"single-process kill-on-close job");
             // Explicit minimal environment, never forward the parent's secrets.
-            env=Marshal.StringToHGlobalUni("SystemRoot="+systemroot+"\0WINDIR="+systemroot+"\0\0");
+            // CreateProcess's native AppContainer environment construction
+            // rewrites LOCALAPPDATA, TEMP and TMP, and requires the OS profile
+            // entries to be present (otherwise Win32 ERROR_ENVVAR_NOT_FOUND).
+            var safeNames=new[]{"APPDATA","HOMEDRIVE","HOMEPATH","LOCALAPPDATA","ProgramData","SystemDrive","SystemRoot","TEMP","TMP","USERPROFILE","WINDIR"};
+            var safeEnv=new StringBuilder();
+            foreach(string name in safeNames) {
+                string value=Environment.GetEnvironmentVariable(name);
+                if(String.IsNullOrEmpty(value))throw new InvalidOperationException("missing OS path variable "+name);
+                safeEnv.Append(name).Append('=').Append(value).Append('\0');
+            }
+            safeEnv.Append('\0');
+            env=Marshal.StringToHGlobalUni(safeEnv.ToString());
             StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx))}, attributes=attrs };
             var cmd=new StringBuilder("\""+exe+"\" \""+script+"\" blocked \""+secret+"\" "+port);
             // Suspended until exact token + job membership is confirmed.
