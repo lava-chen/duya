@@ -308,10 +308,15 @@ The diagnostic starts with a disposable zero-capability LPAC profile (see
 [Microsoft AppContainer launch](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)).
 A fresh copy of native Node and its probe receives only explicit read/execute
 access. The parent starts it suspended with a minimal environment, no inherited
-handles, and no-child policy, inspects its exact AppContainer SID, zero
-capabilities and LPAC token, joins a one-process kill-on-close Job, and checks
-the exact Job membership before resuming. The same executable/probe first
-runs unrestricted as a positive control. Actual Node direct reads/writes of
+handles, and no-child policy, inspects its exact AppContainer SID and zero
+capabilities, joins a one-process kill-on-close Job, and checks exact Job
+membership before resuming. Some Windows builds return ERROR_INVALID_PARAMETER
+for Win32 TokenIsLessPrivilegedAppContainer (class 46). Only this trusted
+diagnostic may proceed in that case using the documented LPAC opt-out
+attribute and actual access control; no independent LPAC token attestation
+is claimed. The same executable/probe first runs unrestricted as a positive
+control, then in an ordinary AppContainer that can read an AAP-only file
+which must be denied to the LPAC. Actual Node direct reads/writes of
 a private test file, loopback TCP to a listening local fixture, direct child
 spawn and parent environment leakage are then denied. The test profile and
 copy are removed; no firewall/host trust settings or production data change.

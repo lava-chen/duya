@@ -97,12 +97,22 @@ public static class AppContainerBoundaryFixture {
         IntPtr value=TokenValue(token,kind);
         try{return Marshal.ReadInt32(value);}finally{Marshal.FreeHGlobal(value);}
     }
-    static void VerifyToken(IntPtr process,IntPtr sid) {
+    static void VerifyToken(IntPtr process,IntPtr sid,bool lpac) {
         IntPtr token;
         Check(OpenProcessToken(process,8,out token),"child TOKEN_QUERY");
         try {
-            if(TokenInt(token,29)!=1 || TokenInt(token,30)!=0 || TokenInt(token,46)!=1)
-                throw new InvalidOperationException("child is not zero-capability LPAC");
+            if(TokenInt(token,29)!=1 || TokenInt(token,30)!=0)
+                throw new InvalidOperationException("child is not a zero-capability AppContainer");
+            // Class 46 is not a supported Win32 query on all Windows builds.
+            // Only this known, trusted disposable probe may continue in
+            // that case to compare actual AAP-only access with an ordinary
+            // AppContainer. Never claim independent LPAC token attestation.
+            try {
+                if(TokenInt(token,46)!=(lpac?1:0))
+                    throw new InvalidOperationException("child token LPAC policy mismatch");
+            }catch(Win32Exception e) when(e.NativeErrorCode==87) {
+                Console.WriteLine("Win32 class 46 unavailable; actual AAP-only access control will distinguish the trusted probe.");
+            }
             IntPtr field=TokenValue(token,31);
             try{if(!EqualSid(Marshal.ReadIntPtr(field),sid))throw new InvalidOperationException("wrong child package SID");}
             finally{Marshal.FreeHGlobal(field);}
@@ -113,7 +123,7 @@ public static class AppContainerBoundaryFixture {
     }
     // No arbitrary product input. The test supplies a separately copied
     // executable and script in its own disposable directory.
-    public static uint Run(string sidText,string exe,string script,string secret,int port,string cwd,string systemroot) {
+    public static uint Run(string sidText,string exe,string script,string secret,string aap,int port,string cwd,bool lpac) {
         byte[] sidBytes=new byte[new SecurityIdentifier(sidText).BinaryLength];
         new SecurityIdentifier(sidText).GetBinaryForm(sidBytes,0);
         GCHandle pin=GCHandle.Alloc(sidBytes,GCHandleType.Pinned);
@@ -122,17 +132,17 @@ public static class AppContainerBoundaryFixture {
         bool initialized=false,exited=false;
         try {
             UIntPtr size=UIntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero,3,0,ref size);
+            InitializeProcThreadAttributeList(IntPtr.Zero,lpac?3:2,0,ref size);
             if(size==UIntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error(),"attribute list size");
             attrs=Marshal.AllocHGlobal(checked((int)size.ToUInt64()));
-            Check(InitializeProcThreadAttributeList(attrs,3,0,ref size),"attribute list");
+            Check(InitializeProcThreadAttributeList(attrs,lpac?3:2,0,ref size),"attribute list");
             initialized=true;
             SecurityCapabilities sc=new SecurityCapabilities{Sid=pin.AddrOfPinnedObject(),Capabilities=IntPtr.Zero,Count=0,Reserved=0};
             caps=Marshal.AllocHGlobal(Marshal.SizeOf(sc)); Marshal.StructureToPtr(sc,caps,false);
             opt=Marshal.AllocHGlobal(4); Marshal.WriteInt32(opt,1);
             child=Marshal.AllocHGlobal(4); Marshal.WriteInt32(child,1);
             AddAttribute(attrs,0x20009,caps,Marshal.SizeOf(sc),"security capabilities");
-            AddAttribute(attrs,0x2000f,opt,4,"LPAC opt-out");
+            if(lpac)AddAttribute(attrs,0x2000f,opt,4,"LPAC opt-out");
             AddAttribute(attrs,0x2000e,child,4,"restrict child processes");
             job=CreateJobObjectW(IntPtr.Zero,null);
             Check(job!=IntPtr.Zero,"job object");
@@ -152,11 +162,11 @@ public static class AppContainerBoundaryFixture {
             safeEnv.Append('\0');
             env=Marshal.StringToHGlobalUni(safeEnv.ToString());
             StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx))}, attributes=attrs };
-            var cmd=new StringBuilder("\""+exe+"\" \""+script+"\" blocked \""+secret+"\" "+port);
+            var cmd=new StringBuilder("\""+exe+"\" \""+script+"\" "+(lpac?"blocked":"ordinary-container")+" \""+secret+"\" "+port+" \""+aap+"\"");
             // Suspended until exact token + job membership is confirmed.
             // No handle inheritance at this initial boundary stage.
             Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,false,0x00080404,env,cwd,ref startup,out pi),"suspended LPAC Node");
-            VerifyToken(pi.process,pin.AddrOfPinnedObject());
+            VerifyToken(pi.process,pin.AddrOfPinnedObject(),lpac);
             Check(AssignProcessToJobObject(job,pi.process),"assign LPAC to job before resume");
             bool member; Check(IsProcessInJob(pi.process,job,out member),"query job membership");
             if(!member)throw new InvalidOperationException("missing exact job membership");

@@ -3,8 +3,8 @@
 const fs=require("node:fs");
 const net=require("node:net");
 const {spawnSync}=require("node:child_process");
-const [mode,secret,port]=process.argv.slice(2);
-const blocked=mode==="blocked";
+const [mode,secret,port,aap]=process.argv.slice(2);
+const blocked=mode==="blocked"||mode==="ordinary-container";
 (async()=>{
   if(!blocked&&mode!=="control")process.exit(100);
   try {
@@ -16,6 +16,10 @@ const blocked=mode==="blocked";
     if(blocked)process.exit(22);
     fs.writeFileSync(secret,"fixture-only");
   }catch(e){if(!blocked||!["EACCES","EPERM"].includes(e.code))process.exit(32);}
+  try {
+    const actual=fs.readFileSync(aap,"utf8");
+    if(mode==="blocked"||actual!=="ordinary-container-control")process.exit(26);
+  }catch(e){if(mode!=="blocked"||!["EACCES","EPERM"].includes(e.code))process.exit(36);}
   const network=await new Promise(resolve=>{
     const socket=net.connect({host:"127.0.0.1",port:Number(port)});
     socket.once("connect",()=>{socket.destroy();resolve("connected");});
