@@ -2,6 +2,8 @@
 //! No ordinary-AppContainer or unsandboxed fallback exists. A staged bundle
 //! is not schedulable until the native process proof is admitted by the host.
 use super::*;
+mod process;
+pub use process::{PrivateConsoleProof, WindowsLpacChild};
 use sha2::{Digest, Sha256};
 use std::{io::Write, os::windows::fs::FileExt};
 
@@ -23,7 +25,7 @@ struct SidAndAttributes {
     sid: PSID,
     attributes: u32,
 }
-#[link(name = "kernelbase")]
+#[link(name = "kernelbase", kind = "raw-dylib")]
 unsafe extern "system" {
     fn DeriveCapabilitySidsFromName(
         name: *const u16, groups: *mut *mut PSID, group_count: *mut u32,

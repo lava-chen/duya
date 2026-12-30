@@ -152,8 +152,18 @@ fn is_warm_pool_opted_in(_spec: &HarnessSpec) -> bool { false }
 #[cfg(all(windows, feature = "windows-runtime-fixture"))]
 #[derive(Clone)]
 struct WindowsDiagnosticActor {
-    launch: Arc<dyn Fn() -> Command + Send + Sync>,
+    launch: WindowsDiagnosticLaunch,
     model_resource: Option<String>,
+}
+#[cfg(all(windows, feature = "windows-runtime-fixture"))]
+#[derive(Clone)]
+enum WindowsDiagnosticLaunch {
+    // Historical fixtures only, never a selected product profile.
+    Direct(Arc<dyn Fn() -> Command + Send + Sync>),
+    Lpac {
+        stage: Arc<kernel_environment::trusted_config::WindowsLpacStage>,
+        broker: Arc<kernel_environment::trusted_config::PrivateConsoleProof>,
+    },
 }
 
 pub struct KernelHost {
@@ -166,6 +176,8 @@ pub struct KernelHost {
     actor_processes: DashMap<ActorId, (LeaseEpoch, CancellationToken)>,
     #[cfg(all(windows, feature = "windows-runtime-fixture"))]
     windows_diagnostic_actors: DashMap<ActorId, WindowsDiagnosticActor>,
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    windows_lpac_slot: Arc<tokio::sync::Mutex<()>>,
     background_processes: DashMap<String, BackgroundProcess>,
     background_shutdown: CancellationToken,
     finished_process_logs: FinishedJobLogs,
@@ -212,6 +224,8 @@ impl KernelHost {
             actor_processes: DashMap::new(),
             #[cfg(all(windows, feature = "windows-runtime-fixture"))]
             windows_diagnostic_actors: DashMap::new(),
+            #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+            windows_lpac_slot: Arc::new(tokio::sync::Mutex::new(())),
             background_processes: DashMap::new(),
             background_shutdown: CancellationToken::new(),
             finished_process_logs: FinishedJobLogs::default(),
@@ -996,6 +1010,18 @@ impl KernelHost {
         model_resource: Option<String>,
         launch: Arc<dyn Fn() -> Command + Send + Sync>,
     ) -> Result<(), KernelError> {
+        self.admit_windows_fixture(actor_id,model_resource,WindowsDiagnosticLaunch::Direct(launch)).await
+    }
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    pub async fn admit_windows_lpac_diagnostic_actor(
+        &self, actor_id:&str, model_resource:Option<String>,
+        stage:Arc<kernel_environment::trusted_config::WindowsLpacStage>,
+        broker:Arc<kernel_environment::trusted_config::PrivateConsoleProof>,
+    )->Result<(),KernelError>{
+        self.admit_windows_fixture(actor_id,model_resource,WindowsDiagnosticLaunch::Lpac{stage,broker}).await
+    }
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    async fn admit_windows_fixture(&self, actor_id:&str,model_resource:Option<String>,launch:WindowsDiagnosticLaunch)->Result<(),KernelError>{
         let actor = self.storage.get_actor(actor_id)?.ok_or_else(|| KernelError::new(
             KernelErrorCode::ActorNotFound,"Windows fixture actor missing",
         ))?;
@@ -1028,6 +1054,12 @@ impl KernelHost {
             return;
         }
         let Some(fixture)=self.windows_diagnostic_actors.get(actor_id).map(|v|v.value().clone()) else {return};
+        // Acquire the single private-console slot before claiming a lease;
+        // a queued actor may not consume its lease while waiting for the
+        // current owned child to leave the console and terminate.
+        let lpac_slot=if matches!(&fixture.launch,WindowsDiagnosticLaunch::Lpac{..}){
+            match self.windows_lpac_slot.clone().try_lock_owned(){Ok(guard)=>Some(guard),Err(_)=>return}
+        }else{None};
         let aid=actor_id.to_string();
         let Ok(Ok(Some(actor)))=self.run_db(move|s|s.get_actor(&aid)).await else{return};
         if !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked) || actor.pause_requested || actor.kill_requested
@@ -1055,13 +1087,21 @@ impl KernelHost {
         let host=self.clone();
         let actor_id=actor_id.to_string();
         tokio::spawn(async move {
-            let command=(fixture.launch)();
-            let result=match fixture.model_resource {
-                Some(resource)=>crate::server::run_windows_owned_model_harness_preflight(
-                    host.clone(),command,actor_id.clone(),token,claim.epoch,stop,resource,
-                ).await,
-                None=>crate::server::run_windows_owned_harness_preflight(
-                    host.clone(),command,actor_id.clone(),token,claim.epoch,stop,
+            let _lpac_slot=lpac_slot;
+            let result=match fixture.launch{
+                WindowsDiagnosticLaunch::Direct(make_command)=>{
+                    let command=make_command();
+                    match fixture.model_resource {
+                        Some(resource)=>crate::server::run_windows_owned_model_harness_preflight(
+                            host.clone(),command,actor_id.clone(),token,claim.epoch,stop,resource,
+                        ).await,
+                        None=>crate::server::run_windows_owned_harness_preflight(
+                            host.clone(),command,actor_id.clone(),token,claim.epoch,stop,
+                        ).await,
+                    }
+                }
+                WindowsDiagnosticLaunch::Lpac{stage,broker}=>crate::server::run_windows_lpac_harness_preflight(
+                    host.clone(),stage,broker,actor_id.clone(),token,claim.epoch,stop,fixture.model_resource,
                 ).await,
             };
             host.actor_processes.remove_if(&actor_id,|_,(epoch,_)|*epoch==claim.epoch);

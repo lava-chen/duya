@@ -772,6 +772,68 @@ async fn run_windows_owned_actor_preflight(
     status
 }
 
+/// The selected, native LPAC+registryRead diagnostic generation uses the
+/// same authenticated actor lease and kernel-owned RPC dispatcher as the
+/// actual Harness SDK. No direct Command, model discovery, or extra grants.
+#[cfg(all(windows,feature="windows-runtime-fixture"))]
+pub async fn run_windows_lpac_harness_preflight(
+    host:Arc<KernelHost>,
+    stage:Arc<kernel_environment::trusted_config::WindowsLpacStage>,
+    broker:Arc<kernel_environment::trusted_config::PrivateConsoleProof>,
+    actor_id:String, lease_token:String, expected_epoch:LeaseEpoch,
+    shutdown:CancellationToken,bound_model:Option<String>,
+)->std::io::Result<std::process::ExitStatus>{
+    struct ClaimGuard{host:Arc<KernelHost>,actor_id:String,epoch:LeaseEpoch}
+    impl Drop for ClaimGuard{
+        fn drop(&mut self){
+            let _=self.host.storage.handle_crash(kernel_core::HandleCrashParams{
+                actor_id:self.actor_id.clone(),expected_epoch:self.epoch,
+                reason:"lpac_harness_fixture_ended".into(),now_ms:KernelHost::now_ms(),
+            });
+        }
+    }
+    let _claim=ClaimGuard{host:host.clone(),actor_id:actor_id.clone(),epoch:expected_epoch};
+    if let Some(resource)=&bound_model{
+        if !resource.starts_with("/models/")||host.drivers.providers.find_descriptor(resource,"complete").await.is_none(){
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"no exact host-owned Windows model"));
+        }
+    }
+    let mut child=stage.launch(&broker,&actor_id,&lease_token)?;
+    let (write,read,mut error)=child.take_pipes()?;
+    let connection_shutdown=shutdown.child_token();
+    let _connection_guard=connection_shutdown.clone().drop_guard();
+    // Drain only bounded bytes; never let malicious stdout/stderr retain
+    // local resources or turn diagnostics into an untrusted log channel.
+    let stderr_stop=connection_shutdown.clone();
+    let mut stderr_task=tokio::spawn(async move{
+        use tokio::io::AsyncReadExt;
+        let mut bytes=0usize;let mut buffer=[0u8;4096];
+        loop{
+            let size=tokio::select!{_ = stderr_stop.cancelled()=>break,r=error.read(&mut buffer)=>match r{Ok(0)|Err(_)=>break,Ok(n)=>n}};
+            bytes=bytes.saturating_add(size);
+            if bytes>64*1024{stderr_stop.cancel();break;}
+        }
+    });
+    let mut connection=tokio::spawn(handle_local_stream(
+        host,tokio::io::join(read,write),connection_shutdown.clone(),
+        LocalIngress::VerifiedWindowsHarness,Some((actor_id,expected_epoch)),bound_model,
+    ));
+    let status=tokio::select!{
+        biased;
+        _=connection_shutdown.cancelled()=>{let _=child.kill();child.wait().await},
+        status=child.wait()=>status,
+        _=&mut connection=>{
+            match tokio::time::timeout(std::time::Duration::from_secs(2),child.wait()).await{
+                Ok(status)=>status,Err(_)=>{let _=child.kill();child.wait().await}
+            }
+        }
+    };
+    connection_shutdown.cancel();
+    if !connection.is_finished(){let _=connection.await;}
+    if !stderr_task.is_finished(){let _=tokio::time::timeout(std::time::Duration::from_secs(2),&mut stderr_task).await;}
+    status
+}
+
 async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     host: Arc<KernelHost>,
     stream: S,

@@ -98,6 +98,15 @@ jobs:
           $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
           npx --no-install vitest run apps/desktop/src/main/windows-owner-ipc.test.ts
 
+      - name: Verify actual LPAC registryRead scheduler and Harness SDK with direct OS negative controls
+        shell: pwsh
+        run: |
+          $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
+          $env:DUYA_TEST_HOST_SENTINEL = "fixture-only"
+          $env:DUYA_TEST_LPAC_BUNDLE = Join-Path $env:RUNNER_TEMP "approved-lpac-harness.mjs"
+          npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-lpac-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$env:DUYA_TEST_LPAC_BUNDLE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-host --features windows-runtime-fixture --test windows_lpac_actor
       - name: Build actual private worker and exercise controlled SSE through native authenticated pipe
         shell: pwsh
         run: |
