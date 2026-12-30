@@ -41,7 +41,7 @@ jobs:
             Write-Host $path.FullName
             $acl = Get-Acl -LiteralPath $path.FullName
             $acl | Select-Object Owner | Format-List
-            $acl.Access | Select-Object IdentityReference, FileSystemRights, AccessControlType, InheritanceFlags, PropagationFlags | Format-Table -Wrap -AutoSize
+            $acl.Access | ForEach-Object { Write-Host "$($_.IdentityReference) mask=$([int]$_.FileSystemRights) type=$($_.AccessControlType) inherit=$($_.InheritanceFlags) propagate=$($_.PropagationFlags)" }
             $path = $path.Parent
           }
       - name: Check real Windows state-root handles and adversarial fixtures

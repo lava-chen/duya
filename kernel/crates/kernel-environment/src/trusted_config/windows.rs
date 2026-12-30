@@ -283,6 +283,10 @@ fn current_user_sid_text() -> io::Result<String> {
     let token = token_user_buffer()?;
     // SAFETY: TokenUser initialized the aligned buffer, kept alive across both conversions.
     let user = unsafe { (*token.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    sid_text(user)
+}
+
+fn sid_text(user: PSID) -> io::Result<String> {
     if user.is_null() || unsafe { IsValidSid(user) } == 0 {
         return Err(denied("invalid Windows process user SID"));
     }
@@ -444,6 +448,15 @@ impl AclPolicy {
     }
 }
 
+// The verified Windows system volume is commonly owned by the Windows
+// Modules Installer service (TrustedInstaller), a system-administrator
+// principal. Match only the literal service SID, never a localized name
+// or arbitrary service account, and only in ancestor mode.
+fn is_trusted_installer(sid: PSID) -> bool {
+    sid_text(sid)
+        .is_ok_and(|s| s == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+}
+
 fn check_descriptor(file: &File, policy: AclPolicy) -> io::Result<()> {
     let token = token_user_buffer()?;
     // SAFETY: a successful TokenUser call initialized this aligned structure.
@@ -480,7 +493,8 @@ fn check_descriptor(file: &File, policy: AclPolicy) -> io::Result<()> {
             EqualSid(user, owner) == 0
                 && !(matches!(policy, AclPolicy::Ancestor)
                     && (IsWellKnownSid(owner, WinLocalSystemSid) != 0
-                        || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0))
+                        || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+                        || is_trusted_installer(owner)))
         }
     {
         return Err(denied("host path is not owned by an approved principal"));
@@ -528,6 +542,7 @@ fn check_descriptor(file: &File, policy: AclPolicy) -> io::Result<()> {
             EqualSid(user, sid) != 0
                 || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+                || (matches!(policy, AclPolicy::Ancestor) && is_trusted_installer(sid))
         };
         if !trusted && !policy.allows_untrusted(mask) {
             return Err(denied("host path grants unauthorized access rights"));
