@@ -162,10 +162,13 @@ public static class AppContainerBoundaryFixture {
             safeEnv.Append('\0');
             env=Marshal.StringToHGlobalUni(safeEnv.ToString());
             StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx))}, attributes=attrs };
-            var cmd=new StringBuilder("\""+exe+"\" \""+script+"\" "+(lpac?"blocked":"ordinary-container")+" \""+secret+"\" "+port+" \""+aap+"\"");
+            // The host already selected the exact staged file; Node's default
+            // main-module realpath walks C:\ metadata, which the container
+            // correctly cannot enumerate. Do not grant drive-root ACLs.
+            var cmd=new StringBuilder("\""+exe+"\" --preserve-symlinks-main \""+script+"\" "+(lpac?"blocked":"ordinary-container")+" \""+secret+"\" "+port+" \""+aap+"\"");
             // Suspended until exact token + job membership is confirmed.
             // No handle inheritance at this initial boundary stage.
-            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,false,0x00080404,env,cwd,ref startup,out pi),"suspended LPAC Node");
+            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,false,0x08080404,env,cwd,ref startup,out pi),"suspended LPAC Node");
             VerifyToken(pi.process,pin.AddrOfPinnedObject(),lpac);
             Check(AssignProcessToJobObject(job,pi.process),"assign LPAC to job before resume");
             bool member; Check(IsProcessInJob(pi.process,job,out member),"query job membership");
