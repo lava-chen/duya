@@ -178,17 +178,18 @@ public static class AppContainerBoundaryFixture {
             }
             safeEnv.Append('\0');
             env=Marshal.StringToHGlobalUni(safeEnv.ToString());
-            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx)),flags=0x101,show=0,stdin=childRead,stdout=childWrite,stderr=childWrite}, attributes=attrs };
+            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx)),flags=0x100,stdin=childRead,stdout=childWrite,stderr=childWrite}, attributes=attrs };
             // The host already selected the exact staged file; Node's default
             // main-module realpath walks C:\ metadata, which the container
             // correctly cannot enumerate. Do not grant drive-root ACLs.
             var cmd=new StringBuilder("\""+exe+"\" --preserve-symlinks-main \""+script+"\" "+(lpac?"blocked":"ordinary-container")+" \""+secret+"\" "+port+" \""+aap+"\"");
             // Suspended until exact token + job membership is confirmed.
             // Inherit only the exact child pipe ends, not host handles.
-            // CREATE_NO_WINDOW produced DLL_INIT_FAILED on both native
-            // architectures; use a dedicated hidden console (never attach
-            // to the parent console) with the exact explicit stdio handles.
-            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,true,0x00080414,env,cwd,ref startup,out pi),"suspended AppContainer Node");
+            // CREATE_NO_WINDOW and CREATE_NEW_CONSOLE both produced
+            // DLL_INIT_FAILED. This trusted disposable probe isolates the
+            // original working creation flags while retaining exact pipes.
+            // It is NOT an attestation of a headless production launch.
+            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,true,0x00080404,env,cwd,ref startup,out pi),"suspended AppContainer Node");
             CloseHandle(childRead);childRead=IntPtr.Zero;
             CloseHandle(childWrite);childWrite=IntPtr.Zero;
             VerifyToken(pi.process,pin.AddrOfPinnedObject(),lpac);
