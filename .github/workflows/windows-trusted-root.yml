@@ -52,3 +52,5 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --test windows_daemon_preflight
       - name: Check authenticated owner connection to actual host wire protocol
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-host --test windows_owner_ingress
+      - name: Reject wrong process and verify retained PID proof on native pipes
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-local-ipc --lib windows::tests

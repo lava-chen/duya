@@ -514,11 +514,11 @@ enum ConnRole {
 #[derive(Clone, Copy)]
 enum LocalIngress {
     #[cfg(unix)]
-    UnixOwner,
+    Owner,
     #[cfg(unix)]
-    UnixPeer,
+    Peer,
     #[cfg(unix)]
-    UnixHarness,
+    Harness,
     #[cfg(windows)]
     VerifiedWindowsOwner,
 }
@@ -527,7 +527,7 @@ impl LocalIngress {
     fn allows_client(self) -> bool {
         match self {
             #[cfg(unix)]
-            Self::UnixHarness => false,
+            Self::Harness => false,
             _ => true,
         }
     }
@@ -543,7 +543,7 @@ impl LocalIngress {
     fn owner_authority(self) -> bool {
         match self {
             #[cfg(unix)]
-            Self::UnixOwner => true,
+            Self::Owner => true,
             #[cfg(windows)]
             Self::VerifiedWindowsOwner => true,
             #[allow(unreachable_patterns)]
@@ -579,14 +579,14 @@ async fn handle_connection(
     harness_only: bool,
 ) {
     let ingress = if harness_only {
-        LocalIngress::UnixHarness
+        LocalIngress::Harness
     } else if stream
         .peer_cred()
         .is_ok_and(|peer| peer.uid() == unsafe { libc::geteuid() })
     {
-        LocalIngress::UnixOwner
+        LocalIngress::Owner
     } else {
-        LocalIngress::UnixPeer
+        LocalIngress::Peer
     };
     handle_local_stream(host, stream, shutdown, ingress).await;
 }
