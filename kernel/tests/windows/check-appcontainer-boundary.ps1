@@ -13,6 +13,27 @@ try {
   $probe = Join-Path $stage "probe.cjs"
   Copy-Item (Get-Command node).Source $node
   Copy-Item "$PSScriptRoot/appcontainer-boundary-probe.cjs" $probe
+  # MSVC-built tiny native controls: no CRT imports and dynamic CRT.
+  $static = Join-Path $stage "native-static.exe"
+  $dynamic = Join-Path $stage "native-dynamic.exe"
+  $source = Join-Path $PSScriptRoot "appcontainer-native-probe.c"
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
+  $vs = & $vswhere -latest -products '*' -property installationPath
+  if(!$vs){throw "MSVC toolchain unavailable for native diagnostic"}
+  $vcvars = Join-Path $vs "VC/Auxiliary/Build/vcvarsall.bat"
+  $arch = if((& node -p process.arch) -eq 'arm64'){'arm64'}else{'amd64'}
+  $build = Join-Path $root "build-native-controls.cmd"
+  @"
+@echo off
+call "$vcvars" $arch
+if errorlevel 1 exit /b 1
+cl.exe /nologo /O1 /GS- /Zl /Fo"$root/static.obj" /Fe"$static" "$source" /link /SUBSYSTEM:CONSOLE /ENTRY:probe_entry /NODEFAULTLIB kernel32.lib
+if errorlevel 1 exit /b 1
+cl.exe /nologo /O1 /MD /DDUYA_DYNAMIC_CRT /Fo"$root/dynamic.obj" /Fe"$dynamic" "$source" /link /SUBSYSTEM:CONSOLE
+exit /b %errorlevel%
+"@ | Set-Content -LiteralPath $build -Encoding ascii
+  & $env:ComSpec /d /c $build
+  if($LASTEXITCODE -ne 0){throw "native diagnostic compile failed"}
   [IO.File]::WriteAllText($secret, "fixture-only")
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
   $acl = [Security.AccessControl.FileSecurity]::new()
@@ -41,10 +62,39 @@ try {
   $env:DUYA_SANDBOX_PARENT_SENTINEL = "fixture-only"
   & $node $probe control $secret $port $aap
   if($LASTEXITCODE -ne 0){throw "unrestricted positive control failed: $LASTEXITCODE"}
-  $ordinary = [AppContainerBoundaryFixture]::Run($sid,$node,$probe,$secret,$aap,$port,$stage,$false)
-  if($ordinary -ne 0){throw "ordinary AppContainer control failed with exit $ordinary"}
-  $code = [AppContainerBoundaryFixture]::Run($sid,$node,$probe,$secret,$aap,$port,$stage,$true)
-  if($code -ne 0){throw "LPAC boundary fixture failed with exit $code"}
+  if(!$listener.Pending()){throw "positive loopback reached no listener"}
+  $listener.AcceptTcpClient().Dispose()
+
+  $matrix = @{}
+  foreach($console in @(0,0x08000000)){
+    foreach($lpac in @($false,$true)){
+      foreach($variant in @("native-static","native-dynamic","node-version","node-e","node-script")){
+        $image = switch($variant){"native-static"{$static};"native-dynamic"{$dynamic};default{$node}}
+        $key = "lpac=$lpac console=0x$($console.ToString('x')) variant=$variant"
+        try {
+          $exit = [AppContainerBoundaryFixture]::Run($sid,$image,$probe,$secret,$aap,$port,$stage,$lpac,$variant,[uint32]$console)
+          $matrix[$key] = $exit
+          Write-Output "$key exit=$exit (0x$($exit.ToString('x8')))"
+          if($listener.Pending()){
+            $listener.AcceptTcpClient().Dispose()
+            $matrix[$key]=-2
+            Write-Output "$key unexpected restricted connection reached fixture listener"
+          }
+        } catch {
+          $matrix[$key] = -1
+          Write-Output "$key failed: $($_.Exception.InnerException.Message)"
+        }
+      }
+    }
+  }
+  # Original flags can establish an informative trusted fixture result;
+  # no-window mode must also pass before calling the headless boundary ready.
+  foreach($console in @(0,0x08000000)){
+    foreach($lpac in @($false,$true)){
+      $key="lpac=$lpac console=0x$($console.ToString('x')) variant=node-script"
+      if($matrix[$key] -ne 0){throw "native process boundary unresolved: $key"}
+    }
+  }
   if([IO.File]::ReadAllText($secret) -ne "fixture-only"){throw "unexpected file modification"}
   Write-Output "PASS: exact zero-capability AppContainer token verified before execution; documented LPAC opt-out denies AAP-only file that ordinary AppContainer can read. Node direct private file read/write, loopback TCP, child process and parent environment denied."
 } finally {

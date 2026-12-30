@@ -27,9 +27,13 @@ const blocked=mode==="blocked"||mode==="ordinary-container";
     socket.once("error",error=>resolve(error.code));
     socket.setTimeout(3000,()=>{socket.destroy();resolve("timeout");});
   });
-  if(blocked?!["EACCES","EPERM"].includes(network):network!=="connected")process.exit(23);
+  if(blocked?!["EACCES","EPERM"].includes(network):network!=="connected"){
+    console.error("loopback result: "+network);process.exit(23);
+  }
   const result=spawnSync(process.execPath,["-e","process.exit(0)"],{stdio:"ignore",timeout:3000});
-  if(blocked?(!result.error||Number(result.pid)>0):result.status!==0)process.exit(24);
+  if(blocked?(!result.error||Number(result.pid)>0):result.status!==0){
+    console.error("process result: "+JSON.stringify({code:result.error?.code,pid:result.pid,status:result.status}));process.exit(24);
+  }
   if(blocked?process.env.DUYA_SANDBOX_PARENT_SENTINEL!==undefined:process.env.DUYA_SANDBOX_PARENT_SENTINEL!=="fixture-only")process.exit(25);
   if(blocked)fs.writeSync(1,"fixture-owned-stdout\n");
   process.exit(0);

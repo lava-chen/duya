@@ -128,14 +128,23 @@ public static class AppContainerBoundaryFixture {
     static void AddAttribute(IntPtr attributes,uint key,IntPtr value,int bytes,string name) {
         Check(UpdateProcThreadAttribute(attributes,0,(UIntPtr)key,value,(UIntPtr)bytes,IntPtr.Zero,IntPtr.Zero),name);
     }
+    static string ReadReceipt(ref IntPtr handle){
+        using(var output=new FileStream(new SafeFileHandle(handle,true),FileAccess.Read)){
+            handle=IntPtr.Zero;
+            byte[] bytes=new byte[8193];int offset=0,n;
+            while(offset<bytes.Length&&(n=output.Read(bytes,offset,bytes.Length-offset))>0)offset+=n;
+            if(offset>8192)throw new InvalidOperationException("fixture receipt too large");
+            return Encoding.UTF8.GetString(bytes,0,offset);
+        }
+    }
     // No arbitrary product input. The test supplies a separately copied
     // executable and script in its own disposable directory.
-    public static uint Run(string sidText,string exe,string script,string secret,string aap,int port,string cwd,bool lpac) {
+    public static uint Run(string sidText,string exe,string script,string secret,string aap,int port,string cwd,bool lpac,string variant,uint consoleFlags) {
         byte[] sidBytes=new byte[new SecurityIdentifier(sidText).BinaryLength];
         new SecurityIdentifier(sidText).GetBinaryForm(sidBytes,0);
         GCHandle pin=GCHandle.Alloc(sidBytes,GCHandleType.Pinned);
         IntPtr attrs=IntPtr.Zero,caps=IntPtr.Zero,opt=IntPtr.Zero,child=IntPtr.Zero,env=IntPtr.Zero,job=IntPtr.Zero,handleList=IntPtr.Zero;
-        IntPtr childRead=IntPtr.Zero,parentWrite=IntPtr.Zero,parentRead=IntPtr.Zero,childWrite=IntPtr.Zero;
+        IntPtr childRead=IntPtr.Zero,parentWrite=IntPtr.Zero,parentRead=IntPtr.Zero,childWrite=IntPtr.Zero,parentError=IntPtr.Zero,childError=IntPtr.Zero;
         ProcessInfo pi=new ProcessInfo();
         bool initialized=false,exited=false;
         try {
@@ -157,10 +166,13 @@ public static class AppContainerBoundaryFixture {
             Check(CreatePipe(out parentRead,out childWrite,ref pipeSecurity,65536),"private output pipe");
             Check(SetHandleInformation(parentWrite,1,0),"noninheritable parent input");
             Check(SetHandleInformation(parentRead,1,0),"noninheritable parent output");
-            handleList=Marshal.AllocHGlobal(IntPtr.Size*2);
+            Check(CreatePipe(out parentError,out childError,ref pipeSecurity,65536),"private stderr pipe");
+            Check(SetHandleInformation(parentError,1,0),"noninheritable parent stderr");
+            handleList=Marshal.AllocHGlobal(IntPtr.Size*3);
             Marshal.WriteIntPtr(handleList,0,childRead);
             Marshal.WriteIntPtr(handleList,IntPtr.Size,childWrite);
-            AddAttribute(attrs,0x20002,handleList,IntPtr.Size*2,"exact inherited child handles");
+            Marshal.WriteIntPtr(handleList,IntPtr.Size*2,childError);
+            AddAttribute(attrs,0x20002,handleList,IntPtr.Size*3,"exact inherited child handles");
             job=CreateJobObjectW(IntPtr.Zero,null);
             Check(job!=IntPtr.Zero,"job object");
             ExtendedLimits limits=new ExtendedLimits {basic=new BasicLimits{flags=0x2008,active=1}};
@@ -178,20 +190,31 @@ public static class AppContainerBoundaryFixture {
             }
             safeEnv.Append('\0');
             env=Marshal.StringToHGlobalUni(safeEnv.ToString());
-            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx)),flags=0x100,stdin=childRead,stdout=childWrite,stderr=childWrite}, attributes=attrs };
+            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx)),flags=0x100,stdin=childRead,stdout=childWrite,stderr=childError}, attributes=attrs };
             // The host already selected the exact staged file; Node's default
             // main-module realpath walks C:\ metadata, which the container
             // correctly cannot enumerate. Do not grant drive-root ACLs.
-            var cmd=new StringBuilder("\""+exe+"\" --preserve-symlinks-main \""+script+"\" "+(lpac?"blocked":"ordinary-container")+" \""+secret+"\" "+port+" \""+aap+"\"");
+            if(consoleFlags!=0&&consoleFlags!=0x08000000)throw new InvalidOperationException("unknown diagnostic console mode");
+            string command="\""+exe+"\"";
+            switch(variant){
+                case "native-static": case "native-dynamic": break;
+                case "node-version": command+=" --version"; break;
+                case "node-e": command+=" -e \"const fs=require('node:fs');if(fs.readFileSync(0,'utf8')!=='fixture-owned-stdin\\n')process.exit(27);fs.writeSync(1,'fixture-owned-stdout\\n')\"";break;
+                case "node-script":
+                    command+=" --preserve-symlinks-main \""+script+"\" "+(lpac?"blocked":"ordinary-container")+" \""+secret+"\" "+port+" \""+aap+"\"";break;
+                default: throw new InvalidOperationException("unknown diagnostic image");
+            }
+            var cmd=new StringBuilder(command);
             // Suspended until exact token + job membership is confirmed.
             // Inherit only the exact child pipe ends, not host handles.
             // CREATE_NO_WINDOW and CREATE_NEW_CONSOLE both produced
             // DLL_INIT_FAILED. This trusted disposable probe isolates the
             // original working creation flags while retaining exact pipes.
             // It is NOT an attestation of a headless production launch.
-            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,true,0x00080404,env,cwd,ref startup,out pi),"suspended AppContainer Node");
+            Check(CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,true,0x00080404|consoleFlags,env,cwd,ref startup,out pi),"suspended AppContainer Node");
             CloseHandle(childRead);childRead=IntPtr.Zero;
             CloseHandle(childWrite);childWrite=IntPtr.Zero;
+            CloseHandle(childError);childError=IntPtr.Zero;
             VerifyToken(pi.process,pin.AddrOfPinnedObject(),lpac);
             Check(AssignProcessToJobObject(job,pi.process),"assign LPAC to job before resume");
             bool member; Check(IsProcessInJob(pi.process,job,out member),"query job membership");
@@ -205,23 +228,20 @@ public static class AppContainerBoundaryFixture {
             if(WaitForSingleObject(pi.process,15000)!=0)throw new TimeoutException("LPAC fixture did not terminate");
             exited=true;
             uint code;Check(GetExitCodeProcess(pi.process,out code),"child exit");
-            using(var output=new FileStream(new SafeFileHandle(parentRead,true),FileAccess.Read)){
-                parentRead=IntPtr.Zero;
-                byte[] bytes=new byte[8193];int offset=0,n;
-                while(offset<bytes.Length&&(n=output.Read(bytes,offset,bytes.Length-offset))>0)offset+=n;
-                if(offset>8192)throw new InvalidOperationException("fixture receipt too large");
-                var receipt=Encoding.UTF8.GetString(bytes,0,offset);
-                if(code==0&&receipt!="fixture-owned-stdout\n")
-                    throw new InvalidOperationException("unexpected exact fixture receipt");
-                if(code!=0)Console.WriteLine("child diagnostic: "+receipt);
-            }
+            string receipt=ReadReceipt(ref parentRead);
+            string errors=ReadReceipt(ref parentError);
+            if(code==0){
+                bool valid=variant=="node-version"?System.Text.RegularExpressions.Regex.IsMatch(receipt,@"^v22\.\d+\.\d+\r?\n$"):
+                    receipt.Replace("\r\n","\n")=="fixture-owned-stdout\n";
+                if(!valid||errors.Length!=0)throw new InvalidOperationException("unexpected exact fixture receipt: "+receipt+" stderr: "+errors);
+            }else Console.WriteLine("child diagnostic: "+receipt+" stderr: "+errors);
             return code;
         }finally{
             if(pi.process!=IntPtr.Zero&&!exited){TerminateProcess(pi.process,125);WaitForSingleObject(pi.process,3000);}
             if(pi.thread!=IntPtr.Zero)CloseHandle(pi.thread);
             if(pi.process!=IntPtr.Zero)CloseHandle(pi.process);
             if(job!=IntPtr.Zero)CloseHandle(job);
-            foreach(IntPtr h in new[]{childRead,parentWrite,parentRead,childWrite})if(h!=IntPtr.Zero)CloseHandle(h);
+            foreach(IntPtr h in new[]{childRead,parentWrite,parentRead,childWrite,parentError,childError})if(h!=IntPtr.Zero)CloseHandle(h);
             if(initialized)DeleteProcThreadAttributeList(attrs);
             foreach(IntPtr p in new[]{attrs,caps,opt,child,env,handleList})if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);
             pin.Free();
