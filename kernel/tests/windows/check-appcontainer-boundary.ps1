@@ -11,9 +11,28 @@ $registryKey = "Software\DuyaCI-"+[guid]::NewGuid().ToString("N")
 $registryCreated=$false
 $registryCapability = if($Mode -eq "RegistryRead"){[AppContainerBoundaryFixture]::RegistryReadCapability()}else{""}
 $listener = $null
-if($RequireNoConsole){[AppContainerBoundaryFixture]::DetachTrustedFixtureConsole()}
-Write-Output "Trusted fixture host has console: $([AppContainerBoundaryFixture]::HasConsole())"
-if($RequireNoConsole -and [AppContainerBoundaryFixture]::HasConsole()){throw "trusted GUI-parent simulation unexpectedly has a console"}
+Write-Output "Trusted fixture setup has console: $([AppContainerBoundaryFixture]::HasConsole())"
+function Invoke-TrustedFixture([string]$Image,[string[]]$Arguments){
+  # After detaching the throwaway host, PowerShell's native command
+  # adapter expects console handles. Direct trusted process spawning
+  # with explicit redirected streams avoids this unrelated assumption.
+  $start=[Diagnostics.ProcessStartInfo]::new()
+  $start.FileName=$Image
+  $start.UseShellExecute=$false
+  $start.CreateNoWindow=$true
+  $start.RedirectStandardOutput=$true
+  $start.RedirectStandardError=$true
+  foreach($arg in $Arguments){$start.ArgumentList.Add($arg)}
+  $child=[Diagnostics.Process]::Start($start)
+  try{
+    $stdout=$child.StandardOutput.ReadToEndAsync()
+    $stderr=$child.StandardError.ReadToEndAsync()
+    if(!$child.WaitForExit(10000)){$child.Kill($true);throw "trusted positive fixture timed out"}
+    Write-Host $stdout.GetAwaiter().GetResult()
+    if($stderr.GetAwaiter().GetResult()){Write-Host $stderr.GetAwaiter().GetResult()}
+    return $child.ExitCode
+  }finally{if(!$child.HasExited){$child.Kill($true)};$child.Dispose()}
+}
 try {
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
   $node = Join-Path $stage "node.exe"
@@ -80,6 +99,11 @@ exit /b %errorlevel%
   if(!$listener.Pending()){throw "positive loopback reached no listener"}
   $listener.AcceptTcpClient().Dispose()
 
+  # Compile and establish positive controls while console-hosted; the
+  # native launch phase alone proves a truly detached trusted parent.
+  if($RequireNoConsole){[AppContainerBoundaryFixture]::DetachTrustedFixtureConsole()}
+  Write-Output "Trusted fixture launcher has console: $([AppContainerBoundaryFixture]::HasConsole())"
+  if($RequireNoConsole -and [AppContainerBoundaryFixture]::HasConsole()){throw "trusted GUI-parent simulation unexpectedly has a console"}
   $matrix = @{}
   $consoleModes = if($Mode -eq "LpacDiagnosis") { @(0,0x08000000) } else { @(0) }
   $containerModes = if($Mode -eq "Ordinary") { @($false) } elseif($Mode -eq "RegistryRead") { @($true) } else { @($false,$true) }
@@ -99,8 +123,8 @@ exit /b %errorlevel%
             Write-Output "$key unexpected restricted connection reached fixture listener"
           }
           if($variant -eq "node-script"){
-            & $node $probe control $secret $port $aap
-            if($LASTEXITCODE -ne 0 -or !$listener.Pending()){
+            $post=Invoke-TrustedFixture $node @($probe,"control",$secret,"$port",$aap)
+            if($post -ne 0 -or !$listener.Pending()){
               $matrix[$key]=-3
               Write-Output "$key unrestricted post-control failed"
             } else {$listener.AcceptTcpClient().Dispose()}
@@ -123,8 +147,7 @@ exit /b %errorlevel%
     }
   }
   if([IO.File]::ReadAllText($secret) -ne "fixture-only"){throw "unexpected file modification"}
-  & $regprobe control $registryKey
-  if($LASTEXITCODE -ne 0){throw "private registry post-control failed"}
+  if((Invoke-TrustedFixture $regprobe @("control",$registryKey)) -ne 0){throw "private registry post-control failed"}
   if(Test-Path (Join-Path $stage "write-control.txt")){throw "unexpected stage modification"}
   if($Mode -eq "Ordinary"){
     Write-Output "PASS ordinary AC only: exact zero-capability AppContainer token and one-process job verified; explicit three-pipe IO, direct private file and staged entry/dir write denial, no accepted loopback, direct child spawn denial, no parent secret environment. AAP-only file explicitly READABLE. Not LPAC or headless product proof."
