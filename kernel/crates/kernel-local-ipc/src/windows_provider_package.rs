@@ -77,7 +77,10 @@ fn verify_package(executable: &Path, arch: &str, commit: &str) -> io::Result<Pac
     verify_package_from_handles(executable, arch, commit, open_regular_file)
 }
 
-fn verify_package_from_handles(
+/// Read the exact fixed package tuple through a caller-owned retained
+/// installation handle opener. This is a byte verifier, not itself publisher
+/// authentication; a signed manifest proof must precede product launch.
+pub fn verify_package_from_handles(
     executable: &Path,
     arch: &str,
     commit: &str,

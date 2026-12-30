@@ -52,10 +52,6 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --bin duya-kerneld instance_lock
       - name: Confirm product Serve remains unavailable and IPC diagnostic works
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --test windows_daemon_preflight
-      - name: Verify native Authenticode and exact publisher certificate pin
-        timeout-minutes: 6
-        shell: pwsh
-        run: kernel/crates/kernel-local-ipc/tests/fixtures/windows-publisher-fixture.ps1 -TargetTriple "${{ matrix.triple }}"
       - name: Check authenticated owner connection to actual host wire protocol
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-host --test windows_owner_ingress
       - name: Verify exact model routes only through trusted native state lease
@@ -93,6 +89,11 @@ jobs:
           $env:DUYA_TEST_MODEL_WORKER_JS = Join-Path $workerDir 'provider-worker.cjs'
           npx --no-install vitest run packages/ai/src/testing/kernel/private-provider-stream.test.ts apps/desktop/scripts/windows-provider-worker-private.test.ts
           cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-local-ipc --test windows_model_provider_worker -- --ignored
+
+      - name: Verify native Authenticode and exact signed provider launch
+        timeout-minutes: 8
+        shell: pwsh
+        run: kernel/crates/kernel-local-ipc/tests/fixtures/windows-publisher-fixture.ps1 -TargetTriple "${{ matrix.triple }}"
 
   linux-private-regression:
     name: Linux shared provider and routing regression

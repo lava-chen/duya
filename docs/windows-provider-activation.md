@@ -195,3 +195,21 @@ then bind every listed executable, JS and license file by exact byte digest.
 The test-only fixture signs a SHA-256 catalog of opaque JSON and rejects edited
 JSON, unsigned catalog, wrong-pin/untrusted signer, and an unrelated signed
 catalog. Product launch and final release catalog generation are still gated.
+
+### Retained signed provider launch diagnostic
+
+The checked current-install root can now construct an opaque signed-provider
+package proof: retain the catalog and exactly the manifest checked by catalog
+membership, validate the exact byte hash and native architecture of each
+fixed payload file, and keep all of those file/directory handles through the
+native bridge process lifetime. The bridge command is constructed only from
+those retained package paths, with no profile-specified executable or
+inherited provider credentials.
+
+The disposable native fixture assembles actual daemon/bridge/Node/worker
+artifacts, signs only its temporary catalog, verifies that a changed worker
+invalidates the proof, selects an exact direct profile from private state, and
+streams an actual bundled worker call to a controlled loopback SSE endpoint.
+This does not yet mount a model in the real Host registry or prove live model
+API use, third-party Harness sandbox support, or installed Desktop product
+activation. No production publisher pin or credential is configured.

@@ -10,6 +10,7 @@ $fixture = Join-Path $env:RUNNER_TEMP ("duya-publisher-fixture-" + [Guid]::NewGu
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $trusted = $null
 $untrusted = $null
+$package = $null
 try {
   Write-Host 'Creating two transient CI-only code-signing certificates'
   $trusted = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Duya CI ONLY $(New-Guid)" `
@@ -74,6 +75,34 @@ try {
   Write-Host 'Executing native publisher and exact catalog membership tests'
   cargo test --manifest-path kernel/Cargo.toml --locked --target $TargetTriple -p kernel-local-ipc --test windows_publisher -- --ignored
   if ($LASTEXITCODE -ne 0) { throw "native publisher test failed: $LASTEXITCODE" }
+  Write-Host 'Assembling exact native test-only provider package and signed manifest'
+  $package = Join-Path $env:LOCALAPPDATA ("duya-signed-package-fixture-" + [Guid]::NewGuid())
+  $runtime = Join-Path $package 'resources/bin'
+  New-Item -ItemType Directory -Path $runtime | Out-Null
+  Copy-Item -LiteralPath $source -Destination (Join-Path $runtime 'duya-kerneld.exe')
+  Copy-Item -LiteralPath (Join-Path $PWD "kernel/target/$TargetTriple/debug/duya-model-provider-bridge.exe") -Destination (Join-Path $runtime 'duya-model-provider-bridge.exe')
+  Copy-Item -LiteralPath (Get-Command node).Source -Destination (Join-Path $runtime 'node.exe')
+  Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'private-provider-worker/provider-worker.cjs') -Destination (Join-Path $runtime 'provider-worker.cjs')
+  [IO.File]::WriteAllText((Join-Path $runtime 'NODE-LICENSE'), 'test fixture license placeholder; never distributed')
+  function FileRecord([string]$Name) {
+    $file = Join-Path $runtime $Name
+    return @{ bytes=(Get-Item -LiteralPath $file).Length; sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
+  }
+  $arch = if ($TargetTriple.StartsWith('aarch64')) { 'arm64' } else { 'x64' }
+  $manifest = Join-Path $runtime 'provider-runtime.json'
+  $content = @{
+    schema=1; architecture=$arch; commit=$env:DUYA_BUILD_SOURCE_COMMIT;
+    files=@{ daemon=(FileRecord 'duya-kerneld.exe'); bridge=(FileRecord 'duya-model-provider-bridge.exe');
+      node=(FileRecord 'node.exe'); nodeLicense=(FileRecord 'NODE-LICENSE'); worker=(FileRecord 'provider-worker.cjs') }
+  } | ConvertTo-Json -Depth 5 -Compress
+  [IO.File]::WriteAllText($manifest, $content)
+  $catalog = Join-Path $runtime 'provider-runtime.cat'
+  New-FileCatalog -Path $manifest -CatalogFilePath $catalog -CatalogVersion 2.0 | Out-Null
+  $signed = Set-AuthenticodeSignature -FilePath $catalog -Certificate $trusted -HashAlgorithm SHA256
+  if ($signed.Status -ne 'Valid') { throw "signed package catalog fixture status: $($signed.Status)" }
+  $env:DUYA_TEST_SIGNED_PROVIDER_PACKAGE = $package
+  cargo test --manifest-path kernel/Cargo.toml --locked --target $TargetTriple -p kerneld --test windows_signed_provider -- --ignored
+  if ($LASTEXITCODE -ne 0) { throw "native signed provider package test failed: $LASTEXITCODE" }
 } finally {
   if ($trusted) {
     foreach ($store in @('TrustedPublisher','Root')) {
@@ -85,4 +114,5 @@ try {
     Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($untrusted.Thumbprint)" -Force -ErrorAction SilentlyContinue
   }
   Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+  if ($package) { Remove-Item -LiteralPath $package -Recurse -Force -ErrorAction SilentlyContinue }
 }
