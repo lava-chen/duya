@@ -1,0 +1,91 @@
+name: Linux DEB native candidate
+on:
+  push:
+    branches: [fix/linux-deb-native-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1d93bdb61e159def6243aece034cddd081eafadb
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pin exact signed-RPM source and build native Kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1d93bdb61e159def6243aece034cddd081eafadb
+          test -z "$(git status --porcelain=v1)"
+          echo "DUYA_CANDIDATE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "DUYA_CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          cargo build --manifest-path kernel/Cargo.toml --locked --release -p kerneld --bin duya-kerneld
+      - name: Install packaging and smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xvfb xauth
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - name: Build and verify DEB candidate (no publication)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run -w @duya/desktop build
+          node apps/desktop/scripts/check-shell.mjs
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform linux --arch x64
+          npm run -w @duya/desktop package:built -- --linux deb --x64 --publish never
+          node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux --arch x64
+      - name: Validate metadata, install exact DEB and smoke installed app
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          test "$version" = 0.1.2
+          deb="$PWD/apps/desktop/release/DUYA-$version-amd64.deb"
+          test -s "$deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          pkg=$(dpkg-deb -f "$deb" Package)
+          jq -e --arg sha "$DUYA_CANDIDATE_SHA" --arg tree "$DUYA_CANDIDATE_TREE" '.sourceCommit == $sha and .sourceTree == $tree and .platform == "linux" and .arch == "x64"' apps/desktop/dist-electron/bin/kernel-candidate.json
+          mkdir "$RUNNER_TEMP/deb-root"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-root"
+          mapfile -t asars < <(find "$RUNNER_TEMP/deb-root" -type f -path '*/resources/app.asar')
+          test "${#asars[@]}" -eq 1
+          payload=$(dirname "$(dirname "${asars[0]}")")
+          test -x "$payload/duya"
+          diff -qr apps/desktop/release/linux-unpacked "$payload"
+          sudo apt-get install -y "$deb"
+          test "$(dpkg-query -W -f='${Status}' "$pkg")" = "install ok installed"
+          appdir="${payload#"$RUNNER_TEMP/deb-root"}"
+          test -x "$appdir/duya"
+          diff -qr "$payload" "$appdir"
+          node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux --arch x64 --resources "$appdir/resources"
+          echo "PASS: native DEB install and installed payload parity"
+          mkdir -p "$RUNNER_TEMP/smoke-home"
+          HOME="$RUNNER_TEMP/smoke-home" DUYA_SMOKE_BINARY="$appdir/duya" timeout --kill-after=15s 180s xvfb-run -a node --input-type=module -e 'process.argv[2] = process.env.DUYA_SMOKE_BINARY; await import("./apps/desktop/scripts/smoke-release-preflight.mjs"); process.exit(0)'
+          sudo apt-get remove -y "$pkg"
+          test ! -f "$appdir/duya"
+          echo "PASS: native DEB install, protected Desktop smoke and removal"
+          mkdir "$RUNNER_TEMP/candidate"
+          cp "$deb" "$RUNNER_TEMP/candidate/"
+          cp apps/desktop/dist-electron/bin/kernel-candidate.json "$RUNNER_TEMP/candidate/"
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum "$(basename "$deb")" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb-candidate-1d93bdb6
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 7
