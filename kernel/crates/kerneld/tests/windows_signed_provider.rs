@@ -1,4 +1,4 @@
-#![cfg(windows)]
+#![cfg(all(windows, feature = "windows-runtime-fixture"))]
 
 //! Disposable CI signed package -> retained exact payload -> actual native
 //! worker -> controlled SSE. No live provider, no product Serve, no publish.
@@ -6,8 +6,8 @@
 mod windows_installed_package;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use duya_protocol::{ActorStatus, BudgetSpec, GrantConstraints, GrantPolicy, GrantSpec, HarnessSpec, JsonValue, SupervisionPolicy};
-use kernel_core::{ClaimLeaseParams, CreateActorParams, KernelStorage, sha256_hex};
+use duya_protocol::{ActorStatus, BudgetSpec, GrantConstraints, GrantPolicy, GrantSpec, HarnessSpec, JsonValue, MessagePriority, SenderIdentity, SenderKind, SupervisionPolicy};
+use kernel_core::{AdmitMessageParams, CreateActorParams, KernelStorage};
 use kernel_drivers::DriverDispatcher;
 use kernel_host::{KernelHost, KernelHostConfig};
 use kernel_storage_sqlite::{SqliteStorage, SqliteStorageConfig};
@@ -118,6 +118,8 @@ max_concurrency = 1
     let node = std::env::var_os("DUYA_TEST_NODE_BIN").expect("native SDK fixture Node");
     // Same private narrow transport and actual SDK, but only the second actor
     // has an exact capability grant. No user-controlled epoch or model path.
+    let scheduler_stop=CancellationToken::new();
+    host.spawn_scheduler_loop(scheduler_stop.clone());
     for (actor, denied) in [("model-denied",true),("model-allowed",false)] {
         let grants = if denied { vec![] } else { vec![GrantSpec {
             resource_pattern:"/models/exact".into(), actions:vec!["complete".into()],
@@ -126,20 +128,30 @@ max_concurrency = 1
         let now = KernelHost::now_ms();
         storage.create_actor(CreateActorParams {
             actor_id:actor.into(), parent_actor_id:None, root_correlation_id:format!("fixture-{actor}"),
-            harness_spec:HarnessSpec::Template{name:"fixture-model".into()}, mounts:vec![],
+            harness_spec:HarnessSpec::Template{name:"windows-owned-fixture".into()}, mounts:vec![],
             environment:None, grants, budget:BudgetSpec::default(), supervision:SupervisionPolicy::default(),
             metadata:serde_json::json!({}), max_consecutive_failures:3, now_ms:now,
         }).unwrap();
-        let token = format!("fixture-only-{}", ulid::Ulid::new());
-        let claim = storage.claim_lease(ClaimLeaseParams {
-            actor_id:actor.into(), lease_token_hash:sha256_hex(token.as_bytes()), ttl_ms:25_000, now_ms:now,
+        let launch_node=node.clone();
+        let launch_script=script.clone();
+        host.admit_windows_diagnostic_actor(actor,Some("/models/exact".into()),Arc::new(move || {
+            let mut command=tokio::process::Command::new(&launch_node);
+            command.arg(&launch_script).env("DUYA_TEST_MODEL_DENIED", if denied {"1"} else {"0"});
+            command
+        })).await.unwrap();
+        storage.admit_message(AdmitMessageParams {
+            actor_id:actor.into(),idempotency_key:"fixture-start".into(),priority:MessagePriority::Normal,
+            sender:SenderIdentity{kind:SenderKind::Client,id:"fixture-owner".into()},correlation_id:None,causation_ref:None,
+            payload:serde_json::json!({"question":"fixture request"}),now_ms:KernelHost::now_ms(),
         }).unwrap();
-        let mut command = tokio::process::Command::new(&node);
-        command.arg(&script).env("DUYA_TEST_MODEL_DENIED", if denied {"1"} else {"0"});
-        let status=timeout(Duration::from_secs(60), kernel_host::server::run_windows_owned_model_harness_preflight(
-            host.clone(),command,actor.into(),token,claim.epoch,CancellationToken::new(),"/models/exact".into(),
-        )).await.unwrap().unwrap();
-        assert!(status.success());
+        timeout(Duration::from_secs(60),async {
+            loop {
+                let status=storage.get_actor(actor).unwrap().unwrap().status;
+                if status==ActorStatus::Terminated {break;}
+                assert_ne!(status,ActorStatus::Failed,"scheduler fixture failed");
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        }).await.unwrap();
         let actor_record=storage.get_actor(actor).unwrap().unwrap();
         assert_eq!(actor_record.status,ActorStatus::Terminated);
         assert_eq!(actor_record.latest_cp_seq,1);
@@ -148,9 +160,19 @@ max_concurrency = 1
         if !denied { assert_eq!(actor_record.usage.input_tokens,3); }
     }
     serving.await.unwrap();
+    scheduler_stop.cancel();
     drop(host);
     drop(storage);
     // A post-launch modification must invalidate the pinned signed byte tuple.
+    timeout(Duration::from_secs(5),async {
+        loop {
+            if let Ok(file)=std::fs::OpenOptions::new().write(true).open(&worker) {
+                drop(file);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }).await.unwrap();
     std::fs::write(&worker, b"changed worker").unwrap();
     assert!(root.verify_signed(Some(commit), &[pin]).is_err());
     drop(lease);

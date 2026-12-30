@@ -38,3 +38,4 @@ sha2.workspace = true
 
 [features]
 linux-app-admission = ["kernel-host/linux-app-admission", "kernel-storage-sqlite/linux-app-admission"]
+windows-runtime-fixture = ["kernel-host/windows-runtime-fixture"]

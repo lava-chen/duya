@@ -134,6 +134,7 @@ struct WarmReadyWorker {
     assigned_actor: AssignedActorSlot,
 }
 
+#[cfg(not(windows))]
 fn is_warm_pool_opted_in(spec: &HarnessSpec) -> bool {
     if std::env::var("DUYA_WARM_HARNESS_POOL").ok().as_deref() == Some("0") {
         return false;
@@ -145,6 +146,16 @@ fn is_warm_pool_opted_in(spec: &HarnessSpec) -> bool {
     )
 }
 
+#[cfg(windows)]
+fn is_warm_pool_opted_in(_spec: &HarnessSpec) -> bool { false }
+
+#[cfg(all(windows, feature = "windows-runtime-fixture"))]
+#[derive(Clone)]
+struct WindowsDiagnosticActor {
+    launch: Arc<dyn Fn() -> Command + Send + Sync>,
+    model_resource: Option<String>,
+}
+
 pub struct KernelHost {
     pub config: KernelHostConfig,
     pub storage: Arc<dyn KernelStorage>,
@@ -153,6 +164,8 @@ pub struct KernelHost {
     pub compile_opts: CompileOptions,
     pub active: DashMap<ActorId, Arc<ActiveActorHandle>>,
     actor_processes: DashMap<ActorId, (LeaseEpoch, CancellationToken)>,
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    windows_diagnostic_actors: DashMap<ActorId, WindowsDiagnosticActor>,
     background_processes: DashMap<String, BackgroundProcess>,
     background_shutdown: CancellationToken,
     finished_process_logs: FinishedJobLogs,
@@ -197,6 +210,8 @@ impl KernelHost {
             compile_opts,
             active: DashMap::new(),
             actor_processes: DashMap::new(),
+            #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+            windows_diagnostic_actors: DashMap::new(),
             background_processes: DashMap::new(),
             background_shutdown: CancellationToken::new(),
             finished_process_logs: FinishedJobLogs::default(),
@@ -844,6 +859,8 @@ impl KernelHost {
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => {
+                        #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+                        for entry in host.actor_processes.iter() { entry.value().1.cancel(); }
                         host.shutdown_warm_pool().await;
                         break;
                     }
@@ -949,7 +966,115 @@ impl KernelHost {
         }
     }
 
+    /// Windows product wake deliberately remains unavailable. Never use an
+    /// unverified Command, Unix socket, warm pool or Linux sandbox on Windows.
+    #[cfg(all(windows, not(feature = "windows-runtime-fixture")))]
+    pub async fn try_wake_actor(self: &Arc<Self>, _actor_id: &str) {}
+
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    fn windows_fixture_scope_valid(&self, actor: &duya_protocol::ActorRecord, model_resource: Option<&str>) -> bool {
+        if !actor.mounts.is_empty() || actor.environment.is_some()
+            || !matches!(&actor.harness_spec, HarnessSpec::Template { name } if name == "windows-owned-fixture")
+        {
+            return false;
+        }
+        self.storage.list_grants(&actor.actor_id).is_ok_and(|grants| {
+            grants.iter().all(|grant| model_resource.is_some_and(|resource|
+                grant.resource_pattern == resource && grant.actions.len() == 1 && grant.actions[0] == "complete"
+                && grant.policy == GrantPolicy::Allow
+            ))
+        })
+    }
+
+    /// Explicitly compiled native-CI fixture admission, not a public RPC or
+    /// normal Windows product launch. The trusted embedding code selects the
+    /// exact actor and command; no persisted arbitrary command is executed.
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    pub async fn admit_windows_diagnostic_actor(
+        &self,
+        actor_id: &str,
+        model_resource: Option<String>,
+        launch: Arc<dyn Fn() -> Command + Send + Sync>,
+    ) -> Result<(), KernelError> {
+        let actor = self.storage.get_actor(actor_id)?.ok_or_else(|| KernelError::new(
+            KernelErrorCode::ActorNotFound,"Windows fixture actor missing",
+        ))?;
+        if !self.windows_fixture_scope_valid(&actor, model_resource.as_deref())
+            || !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked)
+        {
+            return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows fixture actor scope invalid"));
+        }
+        if let Some(resource)=&model_resource
+            && self.drivers.providers.find_descriptor(resource,"complete").await.is_none()
+        {
+            return Err(KernelError::new(KernelErrorCode::ResourceNotFound,"Windows fixture model not installed"));
+        }
+        use dashmap::mapref::entry::Entry;
+        match self.windows_diagnostic_actors.entry(actor_id.to_string()) {
+            Entry::Occupied(_) => Err(KernelError::new(KernelErrorCode::ProviderConflict,"Windows fixture actor already admitted")),
+            Entry::Vacant(entry) => {
+                entry.insert(WindowsDiagnosticActor {launch,model_resource});
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    pub async fn try_wake_actor(self: &Arc<Self>, actor_id: &str) {
+        if self.active.contains_key(actor_id) || self.actor_processes.contains_key(actor_id) {
+            return;
+        }
+        let Some(fixture)=self.windows_diagnostic_actors.get(actor_id).map(|v|v.value().clone()) else {return};
+        let aid=actor_id.to_string();
+        let Ok(Ok(Some(actor)))=self.run_db(move|s|s.get_actor(&aid)).await else{return};
+        if !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked) || actor.pause_requested || actor.kill_requested
+            || !self.windows_fixture_scope_valid(&actor,fixture.model_resource.as_deref())
+        {return;}
+        let token=format!("lt_{}_{}",Ulid::new(),Ulid::new());
+        let hash=sha256_hex(token.as_bytes());
+        let aid=actor_id.to_string();
+        let ttl_ms=self.config.lease_ttl_ms;
+        let now=Self::now_ms();
+        let Ok(Ok(claim))=self.run_db(move |s|s.claim_lease(ClaimLeaseParams {
+            actor_id:aid,lease_token_hash:hash,ttl_ms,now_ms:now,
+        })).await else{return};
+        self.publish_new_journal_events(actor_id);
+        let stop=CancellationToken::new();
+        self.actor_processes.insert(actor_id.to_string(),(claim.epoch,stop.clone()));
+        let check=actor_id.to_string();
+        let valid=self.run_db(move|s|s.get_actor(&check)).await.is_ok_and(|r|r.is_ok_and(|a|a.is_some_and(|a|
+            a.status==ActorStatus::Starting && a.lease_epoch==claim.epoch
+        )));
+        if !valid {
+            self.actor_processes.remove_if(actor_id,|_,(epoch,_)|*epoch==claim.epoch);
+            return;
+        }
+        let host=self.clone();
+        let actor_id=actor_id.to_string();
+        tokio::spawn(async move {
+            let command=(fixture.launch)();
+            let result=match fixture.model_resource {
+                Some(resource)=>crate::server::run_windows_owned_model_harness_preflight(
+                    host.clone(),command,actor_id.clone(),token,claim.epoch,stop,resource,
+                ).await,
+                None=>crate::server::run_windows_owned_harness_preflight(
+                    host.clone(),command,actor_id.clone(),token,claim.epoch,stop,
+                ).await,
+            };
+            host.actor_processes.remove_if(&actor_id,|_,(epoch,_)|*epoch==claim.epoch);
+            // If launch admission fails before the private helper takes its
+            // exact claim guard, reconcile here too (idempotent exact epoch).
+            let aid=actor_id.clone();
+            let _=host.run_db(move|s|s.handle_crash(HandleCrashParams {
+                actor_id:aid, expected_epoch:claim.epoch,reason:"windows_fixture_generation_ended".into(),now_ms:Self::now_ms(),
+            })).await;
+            host.publish_new_journal_events(&actor_id);
+            if let Err(error)=result { warn!(%actor_id,%error,"Windows fixture generation failed"); }
+        });
+    }
+
     /// Attempts to claim a lease and spawn the local harness process for `actor_id`.
+    #[cfg(not(windows))]
     pub async fn try_wake_actor(self: &Arc<Self>, actor_id: &str) {
         if self.active.contains_key(actor_id) || self.actor_processes.contains_key(actor_id) {
             return;

@@ -5,6 +5,8 @@ import { connectHarness } from "../index.mjs";
 
 const harness = await connectHarness();
 const boot = await harness.bootstrap();
+const message = await harness.receive({ timeoutMs: 1000 });
+assert.equal(message.payload.question, "fixture request");
 const denial = err => err.code === "CAPABILITY_DENIED";
 if (process.env.DUYA_TEST_MODEL_DENIED === "1") {
   assert.equal(boot.grants.length, 0);
@@ -13,7 +15,7 @@ if (process.env.DUYA_TEST_MODEL_DENIED === "1") {
   }), denial);
   await harness.commit({
     expectedCheckpointSeq: boot.checkpoint?.cp_seq ?? 0,
-    terminal: true, events: [{ event_type: "fixture.model_denied", payload: { denied: true } }],
+    ackedSeqs: [message.seq], terminal: true, events: [{ event_type: "fixture.model_denied", payload: { denied: true } }],
   });
   await harness.close();
   process.exit(0);
@@ -40,7 +42,7 @@ assert.deepEqual(chunks, [[0, "verified"]]);
 assert(JSON.stringify(response.output).includes("verified"));
 const receipt = await harness.commit({
   expectedCheckpointSeq: boot.checkpoint?.cp_seq ?? 0,
-  terminal: true, events: [{ event_type: "fixture.model", payload: { answer: "verified" } }],
+  ackedSeqs: [message.seq], terminal: true, events: [{ event_type: "fixture.model", payload: { answer: "verified" } }],
 });
 assert.equal(receipt.cp_seq, 1);
 await harness.close();

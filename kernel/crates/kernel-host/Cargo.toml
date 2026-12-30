@@ -42,3 +42,4 @@ kernel-storage-sqlite.workspace = true
 
 [features]
 linux-app-admission = []
+windows-runtime-fixture = []

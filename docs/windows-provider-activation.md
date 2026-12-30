@@ -245,3 +245,18 @@ The SDK tests mock a correlated watch and verify late unbound push rejection;
 native fixture tests cover finite pending/early bounds and out-of-order
 correlation. Actual authorized owner watch and Main-to-renderer event handoff
 remain next stages.
+
+### Scheduler-owned Windows actor diagnostic
+
+The normal Windows scheduler explicitly does not wake arbitrary persisted
+Command/IsolatedCommand or generic warm templates. The dedicated
+`windows-runtime-fixture` Cargo feature (not enabled in product builds)
+allows a trusted embedding test to admit one exact actor with the diagnostic
+template and a host-selected launch function. No mounts/environment or
+non-model capability grants are admitted. The actual scheduler claims the
+lease and owns the spawned SDK process, and handles exact-epoch termination.
+CI asserts an unadmitted arbitrary Command stays CREATED without a lease
+while an admitted Echo actor executes and commits; the separate signed
+provider fixture uses scheduler-created actors with an exact model grant
+versus a grantless negative actor. This is not generic third-party Harness
+admission or a Windows sandbox.

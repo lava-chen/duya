@@ -226,3 +226,72 @@ async fn actual_sdk_actor_crash_and_resume_without_replay() {
     assert_eq!(journal.iter().filter(|e| e.event_type == "fixture.echo").count(), 1);
     assert_eq!(journal.iter().filter(|e| e.event_type == "fixture.recovered").count(), 1);
 }
+
+#[cfg(feature = "windows-runtime-fixture")]
+#[tokio::test]
+async fn actual_scheduler_launches_only_admitted_owned_windows_actor() {
+    let node = std::env::var_os("DUYA_TEST_NODE_BIN").expect("native Node fixture path");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs");
+    let fixture = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+    let root = WindowsStateRoot::acquire_or_create(&fixture.path().join("state")).unwrap();
+    let lease = root.acquire_instance_lease().unwrap();
+    let storage = Arc::new(SqliteStorage::open(SqliteStorageConfig::new(&lease.checked_sqlite_path().unwrap())).unwrap());
+    let host = KernelHost::new(
+        KernelHostConfig::new(root.path().join("unused.sock"),"full"),
+        storage.clone(), Arc::new(DriverDispatcher::default()),
+    );
+    let unauthorized = "unadmitted-arbitrary-command";
+    let approved = "admitted-scheduler-echo";
+    for (actor, spec) in [
+        (unauthorized, HarnessSpec::Command {
+            program: node.to_string_lossy().to_string(),
+            args:vec!["-e".into(),"process.exit(99)".into()],cwd:None,env:Default::default(),
+        }),
+        (approved,HarnessSpec::Template{name:"windows-owned-fixture".into()}),
+    ] {
+        let now=KernelHost::now_ms();
+        storage.create_actor(CreateActorParams {
+            actor_id:actor.into(),parent_actor_id:None,root_correlation_id:format!("fixture-{actor}"),
+            harness_spec:spec,mounts:vec![],environment:None,grants:vec![],budget:BudgetSpec::default(),
+            supervision:SupervisionPolicy::default(),metadata:json!({}),max_consecutive_failures:3,now_ms:now,
+        }).unwrap();
+        storage.admit_message(AdmitMessageParams {
+            actor_id:actor.into(),idempotency_key:"fixture-start".into(),priority:MessagePriority::Normal,
+            sender:SenderIdentity{kind:SenderKind::Client,id:"fixture-owner".into()},correlation_id:None,causation_ref:None,
+            payload:json!({"question":"fixture request"}),now_ms:now,
+        }).unwrap();
+    }
+    let launches=Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count=launches.clone();
+    let launch_node=node.clone();
+    let factory=Arc::new(move || {
+        count.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let mut command=tokio::process::Command::new(&launch_node);
+        command.arg(&script).env_remove("DUYA_TEST_WRONG_ACTOR").env_remove("DUYA_TEST_STALE_EPOCH").env_remove("DUYA_TEST_RECOVERY");
+        command
+    });
+    assert!(host.admit_windows_diagnostic_actor(unauthorized,None,factory.clone()).await.is_err());
+    host.admit_windows_diagnostic_actor(approved,None,factory).await.unwrap();
+    let stop=CancellationToken::new();
+    host.spawn_scheduler_loop(stop.clone());
+    tokio::time::timeout(Duration::from_secs(20),async {
+        loop {
+            let actual=storage.get_actor(approved).unwrap().unwrap();
+            if actual.status==ActorStatus::Terminated {
+                assert_eq!(actual.latest_cp_seq,1);
+                break;
+            }
+            assert_ne!(actual.status,ActorStatus::Failed);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stop.cancel();
+    let denied=storage.get_actor(unauthorized).unwrap().unwrap();
+    assert_eq!(denied.status,ActorStatus::Created);
+    assert_eq!(denied.lease_epoch,0);
+    assert_eq!(launches.load(std::sync::atomic::Ordering::Relaxed),1);
+    let journal=storage.read_journal(approved,0,false).unwrap();
+    assert_eq!(journal.iter().filter(|e|e.event_type=="fixture.echo").count(),1);
+}
