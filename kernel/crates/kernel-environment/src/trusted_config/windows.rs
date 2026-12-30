@@ -223,10 +223,28 @@ impl WindowsStateRoot {
             _file: file,
         })
     }
+    /// Transfer the verified root and duplicated exclusive lock into one
+    /// owned native generation. Borrowed per-operation handles cannot
+    /// outlive the owned lease; no second process can acquire the root.
+    pub fn into_instance_lease(self)->io::Result<WindowsOwnedStateLease>{
+        let held=self.acquire_instance_lease()?;
+        let file=held._file.try_clone()?;
+        drop(held);
+        Ok(WindowsOwnedStateLease{root:self,file})
+    }
+
 }
 
 /// A state writer owns both the retained root and the OS-exclusive lock.
 /// No alternative path or caller-supplied suffix is used for SQLite.
+pub struct WindowsOwnedStateLease{root:WindowsStateRoot,file:File}
+impl WindowsOwnedStateLease{
+    pub fn borrow(&self)->io::Result<WindowsStateLease<'_>>{
+        Ok(WindowsStateLease{root:&self.root,_file:self.file.try_clone()?})
+    }
+    pub fn path(&self)->&Path{self.root.path()}
+}
+
 pub struct WindowsStateLease<'a> {
     root: &'a WindowsStateRoot,
     _file: File,

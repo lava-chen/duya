@@ -6,7 +6,7 @@ use std::{fs::File, io, path::Path};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{WindowsInstallFile, WindowsInstallRoot, WindowsStateLease, WindowsStateRoot};
+pub use windows::{WindowsInstallFile, WindowsInstallRoot, WindowsOwnedStateLease, WindowsStateLease, WindowsStateRoot};
 #[cfg(windows)]
 pub use windows::lpac::{PrivateConsoleProof, WindowsLpacChild, WindowsLpacStage};
 #[cfg(windows)]

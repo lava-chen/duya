@@ -143,7 +143,7 @@ max_concurrency = 1
             metadata:serde_json::json!({}), max_consecutive_failures:3, now_ms:now,
         }).unwrap();
         let proof = root.verify_signed(Some(commit), &[pin]).unwrap();
-        let stage = Arc::new(proof.prepare_lpac_fixture_stage(&stage_parent,&bundle,bundle_digest).unwrap());
+        let stage = Arc::new(proof.prepare_lpac_stage(&stage_parent,&bundle,bundle_digest).unwrap());
         drop(proof);
         host.admit_windows_lpac_diagnostic_actor(actor,Some("/models/exact".into()),stage,broker.clone()).await.unwrap();
         storage.admit_message(AdmitMessageParams {

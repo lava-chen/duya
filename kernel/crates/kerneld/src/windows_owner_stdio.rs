@@ -38,7 +38,7 @@ pub async fn run_parent(state: &Path) -> Result<(), Box<dyn std::error::Error>> 
 pub async fn run_actor_fixture_parent(state: &Path) -> Result<(), Box<dyn std::error::Error>> {
     run_parent_with_child(state, "windows-owner-actor-fixture-child").await
 }
-async fn run_parent_with_child(state:&Path, child_command:&str) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) async fn run_parent_with_child(state:&Path, child_command:&str) -> Result<(), Box<dyn std::error::Error>> {
     let mut input = BufReader::new(tokio::io::stdin());
     let call = read_call(&mut input).await?.ok_or_else(|| {
         io::Error::new(
@@ -239,7 +239,7 @@ pub async fn run_actor_fixture_child(state:&Path) -> Result<(),Box<dyn std::erro
         for(i,byte) in pin.iter_mut().enumerate(){*byte=u8::from_str_radix(&text[i*2..i*2+2],16)?;}
         let installed=crate::windows_installed_package::InstalledProviderRoot::acquire_current()?;
         let verified=installed.verify_signed(option_env!("DUYA_BUILD_SOURCE_COMMIT"),&[pin])?;
-        verified.prepare_lpac_fixture_stage(&fixture_parent,&bundle,bundle_digest)?
+        verified.prepare_lpac_stage(&fixture_parent,&bundle,bundle_digest)?
     } else {
         let node_digest=Sha256::digest(std::fs::read(fixture_parent.join("node.exe"))?).into();
         WindowsLpacStage::prepare(&fixture_parent,&fixture_source.acquire_file(Path::new("node.exe"))?,node_digest,&bundle,bundle_digest)?

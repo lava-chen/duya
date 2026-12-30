@@ -141,11 +141,10 @@ pub(crate) struct VerifiedProviderPackage<'a> {
 }
 
 impl<'a> VerifiedProviderPackage<'a> {
-    /// Fixture bridge from already publisher-verified Node bytes to the
+    /// Bridge from already publisher-verified Node bytes to the
     /// regulated LPAC stage. Never supplies an approval decision for the
     /// Harness bundle; the caller must bind the independently approved digest.
-    #[cfg(feature = "windows-runtime-fixture")]
-    pub(crate) fn prepare_lpac_fixture_stage(
+    pub(crate) fn prepare_lpac_stage(
         &self, parent: &Path, bundle: &WindowsInstallFile<'_>, bundle_digest: [u8; 32],
     ) -> io::Result<kernel_environment::trusted_config::WindowsLpacStage> {
         use sha2::{Digest, Sha256};

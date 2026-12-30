@@ -33,11 +33,8 @@ tracing-subscriber.workspace = true
 [target.'cfg(windows)'.dependencies]
 kernel-local-ipc = { path = "../kernel-local-ipc" }
 
-sha2 = { workspace = true, optional = true }
-
-[target.'cfg(windows)'.dev-dependencies]
 sha2.workspace = true
 
 [features]
 linux-app-admission = ["kernel-host/linux-app-admission", "kernel-storage-sqlite/linux-app-admission"]
-windows-runtime-fixture = ["kernel-host/windows-runtime-fixture", "dep:sha2"]
+windows-runtime-fixture = ["kernel-host/windows-runtime-fixture"]

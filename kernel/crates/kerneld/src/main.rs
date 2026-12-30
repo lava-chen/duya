@@ -6,6 +6,8 @@
 mod environment_worker;
 #[cfg(windows)]
 mod windows_owner_stdio;
+#[cfg(windows)]
+mod windows_scoped_owner;
 #[cfg(any(windows, test))]
 mod owner_relay;
 #[cfg(windows)]
@@ -101,6 +103,18 @@ enum Command {
         #[arg(long)]
         data_dir: PathBuf,
     },
+    /// Minimal native scoped owner, requires a publisher-approved build.
+    #[cfg(windows)]
+    WindowsScopedOwner { #[arg(long)] data_dir: PathBuf },
+    #[cfg(windows)]
+    #[command(hide=true)]
+    WindowsScopedOwnerChild { #[arg(long)] data_dir: PathBuf },
+    #[cfg(all(windows,feature="windows-runtime-fixture"))]
+    #[command(hide=true)]
+    WindowsScopedOwnerFixture { #[arg(long)] data_dir: PathBuf },
+    #[cfg(all(windows,feature="windows-runtime-fixture"))]
+    #[command(hide=true)]
+    WindowsScopedOwnerFixtureChild { #[arg(long)] data_dir: PathBuf },
     /// Execute one environment request over standard I/O.
     EnvironmentWorker,
     #[cfg(target_os = "linux")]
@@ -231,6 +245,22 @@ async fn main() {
                 eprintln!("Windows owner actor fixture child failed: {error}");
                 std::process::exit(1);
             }
+        }
+        #[cfg(windows)]
+        Command::WindowsScopedOwner{data_dir}=>{
+            if let Err(error)=windows_scoped_owner::run_parent(&data_dir,false).await{eprintln!("Windows scoped owner failed: {error}");std::process::exit(1);}
+        }
+        #[cfg(windows)]
+        Command::WindowsScopedOwnerChild{data_dir}=>{
+            if let Err(error)=windows_scoped_owner::run_child(&data_dir,false).await{eprintln!("Windows scoped owner child failed: {error}");std::process::exit(1);}
+        }
+        #[cfg(all(windows,feature="windows-runtime-fixture"))]
+        Command::WindowsScopedOwnerFixture{data_dir}=>{
+            if let Err(error)=windows_scoped_owner::run_parent(&data_dir,true).await{eprintln!("Windows scoped fixture failed: {error}");std::process::exit(1);}
+        }
+        #[cfg(all(windows,feature="windows-runtime-fixture"))]
+        Command::WindowsScopedOwnerFixtureChild{data_dir}=>{
+            if let Err(error)=windows_scoped_owner::run_child(&data_dir,true).await{eprintln!("Windows scoped fixture child failed: {error}");std::process::exit(1);}
         }
         #[cfg(target_os = "linux")]
         Command::EgressBridge { command } => match kernel_env_local::proxy_bridge::run(&command).await {

@@ -101,6 +101,11 @@ try {
   $signed = Set-AuthenticodeSignature -FilePath $catalog -Certificate $trusted -HashAlgorithm SHA256
   if ($signed.Status -ne 'Valid') { throw "signed package catalog fixture status: $($signed.Status)" }
   $env:DUYA_TEST_SIGNED_PROVIDER_PACKAGE = $package
+  $env:DUYA_TEST_SCOPED_OWNER_BUNDLE = Join-Path $fixture 'approved-scoped-owner.mjs'
+  npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$env:DUYA_TEST_SCOPED_OWNER_BUNDLE"
+  if ($LASTEXITCODE -ne 0) { throw 'independent scoped owner bundle failed' }
+  node sdk/typescript/packages/client-sdk/test/windows-scoped-owner-fixture.mjs
+  if ($LASTEXITCODE -ne 0) { throw 'signed native scoped owner integration failed' }
   $env:DUYA_TEST_LPAC_MODEL_BUNDLE = Join-Path $fixture 'approved-lpac-model.mjs'
   npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-stdio-model-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$env:DUYA_TEST_LPAC_MODEL_BUNDLE"
   if ($LASTEXITCODE -ne 0) { throw 'approved SDK model fixture bundle failed' }

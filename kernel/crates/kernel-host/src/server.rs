@@ -521,6 +521,8 @@ enum LocalIngress {
     Harness,
     #[cfg(windows)]
     VerifiedWindowsOwner,
+    #[cfg(windows)]
+    VerifiedWindowsScopedOwner,
     #[cfg(all(windows, feature = "windows-runtime-fixture"))]
     VerifiedWindowsFixtureOwner,
     #[cfg(windows)]
@@ -541,7 +543,7 @@ impl LocalIngress {
     fn allows_harness(self) -> bool {
         match self {
             #[cfg(windows)]
-            Self::VerifiedWindowsOwner => false,
+            Self::VerifiedWindowsOwner | Self::VerifiedWindowsScopedOwner => false,
             #[cfg(all(windows, feature = "windows-runtime-fixture"))]
             Self::VerifiedWindowsFixtureOwner => false,
             _ => true,
@@ -599,6 +601,23 @@ async fn handle_connection(
     handle_local_stream(host, stream, shutdown, ingress, None, None).await;
 }
 
+/// Private trusted native owner backend, not a wire-provided capability.
+/// Custom receipt operations and per-actor authorization belong here;
+/// no generic provider, process, filesystem, grants, or Actor creation RPC.
+#[cfg(windows)]
+pub trait WindowsScopedOwnerControl:Send+Sync{
+    fn call<'a>(&'a self,op:&'a str,payload:JsonValue)->std::pin::Pin<Box<dyn std::future::Future<Output=Result<JsonValue,KernelError>>+Send+'a>>;
+    fn allows_actor(&self,op:&str,actor_id:&str)->bool;
+}
+
+#[cfg(windows)]
+pub async fn run_verified_windows_scoped_owner_stream(
+    host:Arc<KernelHost>,authenticated:kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
+    shutdown:CancellationToken,control:Arc<dyn WindowsScopedOwnerControl>,
+){
+    run_verified_windows_owner_with_ingress(host,authenticated,shutdown,LocalIngress::VerifiedWindowsScopedOwner,Some(control)).await;
+}
+
 /// Only a capability returned by the process-bound native pipe acceptor can
 /// enter this path. It is not called by Serve until Windows admission gates
 /// are satisfied, and this owner stream cannot become a Harness transport.
@@ -608,7 +627,7 @@ pub async fn run_verified_windows_owner_stream(
     authenticated: kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
     shutdown: CancellationToken,
 ) {
-    run_verified_windows_owner_with_ingress(host, authenticated, shutdown, LocalIngress::VerifiedWindowsOwner).await;
+    run_verified_windows_owner_with_ingress(host, authenticated, shutdown, LocalIngress::VerifiedWindowsOwner,None).await;
 }
 
 /// A test-only owner role for one host-admitted Echo actor, never exposed by Serve.
@@ -618,7 +637,7 @@ pub async fn run_verified_windows_fixture_owner_stream(
     authenticated: kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
     shutdown: CancellationToken,
 ) {
-    run_verified_windows_owner_with_ingress(host, authenticated, shutdown, LocalIngress::VerifiedWindowsFixtureOwner).await;
+    run_verified_windows_owner_with_ingress(host, authenticated, shutdown, LocalIngress::VerifiedWindowsFixtureOwner,None).await;
 }
 
 #[cfg(windows)]
@@ -627,6 +646,7 @@ async fn run_verified_windows_owner_with_ingress(
     authenticated: kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
     shutdown: CancellationToken,
     ingress: LocalIngress,
+    scoped:Option<Arc<dyn WindowsScopedOwnerControl>>,
 ) {
     let (stream, owner_loss) = authenticated.into_connection();
     let connection_shutdown = shutdown.child_token();
@@ -644,6 +664,7 @@ async fn run_verified_windows_owner_with_ingress(
         ingress,
         None,
         None,
+        scoped,
     )
     .await;
     connection_shutdown.cancel();
@@ -745,6 +766,7 @@ async fn run_windows_owned_actor_preflight(
         LocalIngress::VerifiedWindowsHarness,
         Some((actor_id, expected_epoch)),
         bound_model,
+        None,
     ));
     let status = tokio::select! {
         biased;
@@ -825,7 +847,7 @@ pub(crate) async fn run_windows_lpac_harness_preflight(
     });
     let mut connection=tokio::spawn(handle_local_stream(
         host,tokio::io::join(read,write),connection_shutdown.clone(),
-        LocalIngress::VerifiedWindowsHarness,Some((actor_id,expected_epoch)),bound_model,
+        LocalIngress::VerifiedWindowsHarness,Some((actor_id,expected_epoch)),bound_model,None,
     ));
     let status=tokio::select!{
         biased;
@@ -850,6 +872,7 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
     ingress: LocalIngress,
     bound_actor: Option<(String, LeaseEpoch)>,
     _bound_model: Option<String>,
+    #[cfg(windows)] scoped_owner:Option<Arc<dyn WindowsScopedOwnerControl>>,
 ) {
     let conn_id = format!("conn_{}", Ulid::new());
     let (read_half, mut write_half) = tokio::io::split(stream);
@@ -942,6 +965,39 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
         else {
             continue;
         };
+
+        #[cfg(windows)]
+        if matches!(ingress,LocalIngress::VerifiedWindowsScopedOwner){
+            let Some(control)=&scoped_owner else{break};
+            if epoch.is_some()||!serde_json::to_vec(&payload).is_ok_and(|bytes|bytes.len()<=64*1024){
+                send_err(&out_tx,id,KernelError::new(KernelErrorCode::InvalidArgument,"invalid scoped Windows owner frame"));continue;
+            }
+            if op=="kernel.health"{
+                if payload!=json!({}){send_err(&out_tx,id,KernelError::new(KernelErrorCode::InvalidArgument,"invalid health payload"));continue;}
+                let mut health=host.handle_health().await;
+                health.capabilities=vec!["windows.scoped-harness.v1".into()];
+                health.sandbox_mode=Some("enforce".into());health.sandbox_backend=Some("lpac-registryRead".into());
+                send_ok(&out_tx,id,serde_json::to_value(health).unwrap());continue;
+            }
+            if matches!(op.as_str(),"windows.harness.inspect"|"windows.harness.install"|"windows.harness.cancel"|"windows.harness.list"|"windows.harness.disable"|"windows.session.create"|"windows.session.resume"|"actors.list"){
+                match control.call(&op,payload).await{Ok(result)=>send_ok(&out_tx,id,result),Err(error)=>send_err(&out_tx,id,error)}
+                continue;
+            }
+            let exact=payload.get("actor_id").and_then(|v|v.as_str()).is_some_and(|actor|control.allows_actor(&op,actor));
+            let admitted=match op.as_str(){
+                "actors.get"|"actors.entries"=>exact,
+                "channels.send"=>exact&&payload.get("priority").and_then(|v|v.as_str())==Some("normal")&&
+                    payload.get("idempotency_key").and_then(|v|v.as_str()).is_some_and(|s|!s.is_empty()&&s.len()<=128),
+                "journal.watch"=>exact&&watch_tokens.len()<4&&payload.get("include_children").and_then(|v|v.as_bool())!=Some(true)&&payload.get("include_ephemeral").and_then(|v|v.as_bool())!=Some(true),
+                "journal.unwatch"=>payload.get("subscription_id").and_then(|v|v.as_str()).is_some_and(|sid|watch_tokens.contains_key(sid)),
+                _=>false,
+            };
+            if !admitted{send_err(&out_tx,id,KernelError::new(KernelErrorCode::CapabilityDenied,"Windows scoped owner operation denied"));continue;}
+            match dispatch_client_op(&host,&conn_id,&op,payload,out_tx.clone(),Arc::clone(&watch_tokens)).await{
+                Ok(result)=>send_ok(&out_tx,id,result),Err(error)=>send_err(&out_tx,id,error),
+            }
+            continue;
+        }
 
         // First Windows admission stage verifies transport against the real
         // host, not the full actor, provider or execution policy. Keep the
