@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][string] $Installer,
   [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string] $Architecture,
   [switch] $PackagingOnly,
-  [switch] $RequireOwnerPreflight
+  [switch] $RequireOwnerPreflight,
+  [switch] $InstalledLpacFixture
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
@@ -19,7 +20,8 @@ if ((Split-Path -Leaf $installerPath) -cne "DUYA.Setup.$($manifest.version).$Arc
   throw 'Selected NSIS installer does not match the Desktop version and architecture.'
 }
 
-$root = Join-Path $env:RUNNER_TEMP ("duya nsis QA " + [guid]::NewGuid().ToString('N'))
+$installParent = if ($InstalledLpacFixture) { $env:LOCALAPPDATA } else { $env:RUNNER_TEMP }
+$root = Join-Path $installParent ("duya nsis QA " + [guid]::NewGuid().ToString('N'))
 $install = Join-Path $root ("installed " + [char]0x6587)
 if (Test-Path -LiteralPath $install) { throw 'Expected a fresh install directory.' }
 
@@ -98,6 +100,11 @@ try {
         Remove-Item -LiteralPath $ownerState -Recurse -Force
       }
     }
+  }
+  if ($InstalledLpacFixture) {
+    if (-not $PackagingOnly) { throw 'LPAC fixture is separate from product acceptance' }
+    & node (Join-Path $PSScriptRoot 'smoke-installed-lpac-fixture.mjs') $exe
+    if ($LASTEXITCODE -ne 0) { throw 'Installed signed-Node LPAC Desktop fixture failed.' }
   }
   if ($PackagingOnly) {
     $state = Join-Path $root 'state-must-not-be-created'

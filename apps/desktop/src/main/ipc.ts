@@ -9,6 +9,10 @@ import { createMarketplaceService } from "@duya/plugin/node";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
 import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { connectOwnedStdioPreflight } from "@duya-ai/client-sdk";
+declare const __DUYA_INSTALLED_LPAC_FIXTURE__: boolean;
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type KernelEndpoint, type Theme } from "../shared/ipc-contract";
 import { installedAppIpc, type OpenOwnedApp } from "./installed-app-ipc";
@@ -82,6 +86,37 @@ export function registerHostIpc(
   };
   nativeOwnerHandle(ipc.ownerExchange, (owner, session, frame) => kernel.windowsOwner.exchange(owner, session, frame));
   nativeOwnerHandle(ipc.ownerClose, (owner, session) => kernel.windowsOwner.close(owner, session));
+  // Compiled out of all normal Main bundles. The native daemon also needs
+  // the separate default-off runtime fixture feature. Never a public launch
+  // command, user path, model choice or unsupported capability grant.
+  if (typeof __DUYA_INSTALLED_LPAC_FIXTURE__ !== "undefined" && __DUYA_INSTALLED_LPAC_FIXTURE__) {
+    nativeOwnerHandle("kernel:installedLpacFixture", async owner => {
+      if (process.platform !== "win32" || !app.isPackaged || process.env.DUYA_KERNEL_BIN ||
+          !/^[0-9a-f]{64}$/.test(process.env.DUYA_TEST_OWNER_SIGNED_PIN ?? "") ||
+          !/^[0-9a-f]{64}$/.test(process.env.DUYA_TEST_OWNER_LPAC_DIGEST ?? "") ||
+          process.env.RUNNER_ENVIRONMENT !== "github-hosted" || process.env.GITHUB_ACTIONS !== "true") {
+        throw new Error("Installed LPAC fixture not authorized");
+      }
+      const win=current();
+      if (!win) throw new Error("No fixture owner");
+      const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>[
+        "systemroot","windir","temp","tmp","localappdata","appdata","userprofile",
+        "duya_test_owner_signed_pin","duya_test_owner_lpac_bundle","duya_test_owner_lpac_digest",
+      ].includes(key.toLowerCase())));
+      const data=join(process.env.LOCALAPPDATA!,`duya-installed-lpac-${randomUUID()}`);
+      const child=spawn(join(process.resourcesPath,"bin","duya-kerneld.exe"),
+        ["windows-owner-actor-fixture","--data-dir",data],{env,stdio:["pipe","pipe","pipe"],windowsHide:true});
+      child.stderr.resume();
+      try {
+        const client=await connectOwnedStdioPreflight(child);
+        if(win.isDestroyed()||win.webContents.mainFrame!==owner||nativeOwnerFrame!==owner){client.close();throw new Error("Fixture owner changed");}
+        return await kernel.windowsOwner.bindActorFixture(owner,client,(session,frame)=>{
+          if(win.isDestroyed()||win.webContents.mainFrame!==owner)throw new Error("Fixture owner revoked");
+          win.webContents.send(ipc.ownerPush,session,frame);
+        });
+      } catch(error){child.kill();throw error;}
+    });
+  }
   const ownedApps = installedAppIpc(openOwnedApp ?? (async id => {
     if (!kernel.localAppKernelEpoch()) return null;
     const issue = await harnesses.issueInstalledAppPolicy(id);

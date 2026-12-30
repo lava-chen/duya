@@ -28,11 +28,11 @@ await build({
   ...config,
   entryPoints: { main: "src/main/index.ts" },
   // The main CJS bundle preserves package-relative URL behavior.
-  define: { "import.meta.url": "__duyaBundleModuleUrl" },
+  define: { "import.meta.url": "__duyaBundleModuleUrl", "__DUYA_INSTALLED_LPAC_FIXTURE__": JSON.stringify(process.env.DUYA_BUILD_INSTALLED_LPAC_FIXTURE === "1") },
   banner: { js: 'const __duyaBundleModuleUrl = require("node:url").pathToFileURL(__filename).href;' },
 });
 // Sandbox preloads cannot import node:url. Keep Node shims out of this entry.
-await build({ ...config, entryPoints: { preload: "src/preload/index.ts" } });
+await build({ ...config, entryPoints: { preload: "src/preload/index.ts" }, define: { "__DUYA_INSTALLED_LPAC_FIXTURE__": JSON.stringify(process.env.DUYA_BUILD_INSTALLED_LPAC_FIXTURE === "1") } });
 
 if (process.platform === "darwin" || process.platform === "linux") {
   await buildPosixProviderWorker(path.join(outdir, "posix-provider", "provider-worker.cjs"));

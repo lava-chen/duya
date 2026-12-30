@@ -212,7 +212,6 @@ pub async fn run_actor_fixture_child(state:&Path) -> Result<(),Box<dyn std::erro
     // from the test harness, not the public wire. Product has no such command.
     use kernel_environment::trusted_config::{PrivateConsoleProof,WindowsInstallRoot,WindowsLpacStage};
     use sha2::{Digest,Sha256};
-    let node=std::env::var_os("DUYA_TEST_NODE_BIN").ok_or_else(||io::Error::other("missing fixture Node"))?;
     let bundle=std::env::var_os("DUYA_TEST_OWNER_LPAC_BUNDLE").ok_or_else(||io::Error::other("missing approved owner LPAC fixture"))?;
     let digest_text=std::env::var("DUYA_TEST_OWNER_LPAC_DIGEST")?;
     if digest_text.len()!=64||!digest_text.is_ascii(){return Err(io::Error::other("invalid fixture digest").into());}
@@ -223,13 +222,29 @@ pub async fn run_actor_fixture_child(state:&Path) -> Result<(),Box<dyn std::erro
         .join(format!("duya-owner-lpac-fixture-{}",ulid::Ulid::new()));
     let fixture_root=WindowsStateRoot::create_new(&fixture_parent)?;
     drop(fixture_root);
-    std::fs::copy(node,fixture_parent.join("node.exe"))?;
     std::fs::copy(bundle,fixture_parent.join("approved.mjs"))?;
-    let node_digest=Sha256::digest(std::fs::read(fixture_parent.join("node.exe"))?).into();
+    let signed_pin=std::env::var("DUYA_TEST_OWNER_SIGNED_PIN").ok();
+    // The installed diagnostic must stage Node from the publisher-verified
+    // exact packaged artifact, not from the developer PATH. Uninstalled CI
+    // source regression still uses a separate explicit CI Node fixture.
+    if signed_pin.is_none(){
+        let node=std::env::var_os("DUYA_TEST_NODE_BIN").ok_or_else(||io::Error::other("missing fixture Node"))?;
+        std::fs::copy(node,fixture_parent.join("node.exe"))?;
+    }
     let fixture_source=WindowsInstallRoot::acquire(&fixture_parent)?;
-    let stage=Arc::new(WindowsLpacStage::prepare(&fixture_parent,
-        &fixture_source.acquire_file(Path::new("node.exe"))?,node_digest,
-        &fixture_source.acquire_file(Path::new("approved.mjs"))?,bundle_digest)?);
+    let bundle=fixture_source.acquire_file(Path::new("approved.mjs"))?;
+    let stage=Arc::new(if let Some(text)=signed_pin {
+        if text.len()!=64||!text.is_ascii(){return Err(io::Error::other("invalid fixture publisher pin").into());}
+        let mut pin=[0_u8;32];
+        for(i,byte) in pin.iter_mut().enumerate(){*byte=u8::from_str_radix(&text[i*2..i*2+2],16)?;}
+        let installed=crate::windows_installed_package::InstalledProviderRoot::acquire_current()?;
+        let verified=installed.verify_signed(option_env!("DUYA_BUILD_SOURCE_COMMIT"),&[pin])?;
+        verified.prepare_lpac_fixture_stage(&fixture_parent,&bundle,bundle_digest)?
+    } else {
+        let node_digest=Sha256::digest(std::fs::read(fixture_parent.join("node.exe"))?).into();
+        WindowsLpacStage::prepare(&fixture_parent,&fixture_source.acquire_file(Path::new("node.exe"))?,node_digest,&bundle,bundle_digest)?
+    });
+    drop(bundle);
     // This process is the authenticated native broker, not Desktop Main
     // or the user terminal. It exclusively owns a fresh invisible console.
     let broker=Arc::new(PrivateConsoleProof::create_dedicated()?);

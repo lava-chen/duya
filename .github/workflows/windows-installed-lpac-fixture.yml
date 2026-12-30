@@ -1,0 +1,115 @@
+name: Windows installed LPAC fixture (never publish)
+
+on:
+  push:
+    branches: [fix/windows-trusted-root]
+    paths:
+      - '.github/workflows/windows-installed-lpac-fixture.yml'
+      - 'apps/desktop/scripts/smoke-installed-lpac-fixture.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installed-fixture:
+    name: Windows ${{ matrix.arch }} installed scoped Electron diagnostic
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, triple: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, arch: arm64, triple: aarch64-pc-windows-msvc}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      QA_ARCH: ${{ matrix.arch }}
+      QA_TRIPLE: ${{ matrix.triple }}
+      DUYA_BUILD_SOURCE_COMMIT: ${{ github.sha }}
+      DUYA_BUILD_INSTALLED_LPAC_FIXTURE: '1'
+      ELECTRON_BUILDER_7Z_FILTER: BCJ
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel -> target
+          key: installed-lpac-${{ matrix.triple }}
+      - name: Build native diagnostic only, exact commit and architecture
+        run: |
+          if ($env:GITHUB_SHA -ne (git rev-parse HEAD)) { throw 'checkout mismatch' }
+          node -e 'if(process.platform!=="win32"||process.arch!==process.env.QA_ARCH)process.exit(1)'
+          if ($LASTEXITCODE -ne 0) { throw 'Node architecture mismatch' }
+          cargo build --manifest-path kernel/Cargo.toml --locked --release --target $env:QA_TRIPLE -p kerneld --features windows-runtime-fixture --bin duya-kerneld -p kernel-local-ipc --bin duya-model-provider-bridge
+          if ($LASTEXITCODE -ne 0) { throw 'native fixture build failed' }
+      - name: Build Electron and independent fixture bundle
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw 'dependency installation failed' }
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { throw 'Electron install failed' }
+          npm run -w @duya/desktop build
+          if ($LASTEXITCODE -ne 0) { throw 'Electron build failed' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'approved-installed-lpac.mjs'
+          npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$bundle"
+          if ($LASTEXITCODE -ne 0) { throw 'approved independent fixture bundle failed' }
+          "DUYA_TEST_OWNER_LPAC_BUNDLE=$bundle" >> $env:GITHUB_ENV
+          "DUYA_TEST_OWNER_LPAC_DIGEST=$((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_ENV
+      - name: Stage exact payload, use ephemeral fixture publisher, build and exercise installed Electron
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Not a disposable runner' }
+          $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal=[Security.Principal.WindowsPrincipal]::new($identity)
+          if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected elevated disposable runner' }
+          $nativeDir=Join-Path $env:RUNNER_TEMP "duya-lpac-native-$env:QA_ARCH"
+          $builtDir="kernel/target/$env:QA_TRIPLE/release"
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source "$builtDir/duya-kerneld.exe" --platform win32 --arch $env:QA_ARCH --out-dir $nativeDir
+          if ($LASTEXITCODE -ne 0) { throw 'stage daemon failed' }
+          Copy-Item -LiteralPath "$builtDir/duya-model-provider-bridge.exe" -Destination $nativeDir
+          node scripts/windows-provider-package.mjs --native-dir $nativeDir --arch $env:QA_ARCH --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'stage pinned provider payload failed' }
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source (Join-Path $nativeDir 'duya-kerneld.exe') --platform win32 --arch $env:QA_ARCH
+          if ($LASTEXITCODE -ne 0) { throw 'stage Desktop daemon failed' }
+          node apps/desktop/scripts/windows-provider-runtime.mjs stage apps/desktop $nativeDir $env:QA_ARCH
+          if ($LASTEXITCODE -ne 0) { throw 'stage Desktop runtime failed' }
+          $cert=$null
+          try {
+            $cert=New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=DUYA Disposable Installed Fixture $env:GITHUB_RUN_ID" -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -KeyExportPolicy NonExportable
+            $cer=Join-Path $env:RUNNER_TEMP 'duya-installed-fixture.cer'
+            Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+            foreach($store in @('Root','TrustedPublisher')) {
+              certutil.exe -f -addstore $store $cer
+              if ($LASTEXITCODE -ne 0) { throw 'fixture trust setup failed' }
+            }
+            $manifest=Join-Path $PWD 'apps/desktop/dist-electron/bin/provider-runtime.json'
+            $catalog=Join-Path $PWD 'apps/desktop/dist-electron/bin/provider-runtime.cat'
+            New-FileCatalog -Path $manifest -CatalogFilePath $catalog -CatalogVersion 2.0 | Out-Null
+            $signed=Set-AuthenticodeSignature -FilePath $catalog -Certificate $cert -HashAlgorithm SHA256
+            if ($signed.Status -ne 'Valid') { throw "fixture signing failed: $($signed.Status)" }
+            $env:DUYA_TEST_OWNER_SIGNED_PIN=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
+            npm run -w @duya/desktop package:built -- --win nsis "--$env:QA_ARCH" --publish never
+            if ($LASTEXITCODE -ne 0) { throw 'fixture packaging failed' }
+            $version=(Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+            $installer="apps/desktop/release/DUYA.Setup.$version.$env:QA_ARCH.exe"
+            & apps/desktop/scripts/check-windows-nsis.ps1 -Installer $installer -Architecture $env:QA_ARCH -PackagingOnly -RequireOwnerPreflight -InstalledLpacFixture
+            if ($LASTEXITCODE -ne 0) { throw 'installed fixture failed' }
+            'PASS: disposable fixture-signed installed Electron/LPAC Echo; not normal product admission, not a commercial signature, not a release.' >> $env:GITHUB_STEP_SUMMARY
+          } finally {
+            if ($cert) {
+              foreach($store in @('TrustedPublisher','Root')) { certutil.exe -f -delstore $store $cert.Thumbprint }
+              Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue
+            }
+          }

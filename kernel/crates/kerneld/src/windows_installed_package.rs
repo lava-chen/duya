@@ -144,7 +144,7 @@ impl<'a> VerifiedProviderPackage<'a> {
     /// Fixture bridge from already publisher-verified Node bytes to the
     /// regulated LPAC stage. Never supplies an approval decision for the
     /// Harness bundle; the caller must bind the independently approved digest.
-    #[cfg(all(test, feature = "windows-runtime-fixture"))]
+    #[cfg(feature = "windows-runtime-fixture")]
     pub(crate) fn prepare_lpac_fixture_stage(
         &self, parent: &Path, bundle: &WindowsInstallFile<'_>, bundle_digest: [u8; 32],
     ) -> io::Result<kernel_environment::trusted_config::WindowsLpacStage> {

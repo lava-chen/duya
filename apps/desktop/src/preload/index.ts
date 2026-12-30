@@ -1,8 +1,10 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { ipc, type DuyaHostApi } from "../shared/ipc-contract";
+declare const __DUYA_INSTALLED_LPAC_FIXTURE__: boolean;
 
 const api: DuyaHostApi = {
   kernel: {
+    ...(typeof __DUYA_INSTALLED_LPAC_FIXTURE__ !== "undefined" && __DUYA_INSTALLED_LPAC_FIXTURE__ ? {installedLpacFixture: () => ipcRenderer.invoke("kernel:installedLpacFixture")} : {}),
     getEndpoint: () => ipcRenderer.invoke(ipc.endpoint),
     restart: () => ipcRenderer.invoke(ipc.restart),
     ownerExchange: (session, frame) => ipcRenderer.invoke(ipc.ownerExchange, session, frame),

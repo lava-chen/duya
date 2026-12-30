@@ -81,7 +81,7 @@ win:
   extraResources:
     - from: dist-electron/bin
       to: bin
-      filter: [duya-model-provider-bridge.exe, node.exe, NODE-LICENSE, provider-worker.cjs, provider-runtime.json]
+      filter: [duya-model-provider-bridge.exe, node.exe, NODE-LICENSE, provider-worker.cjs, provider-runtime.json, provider-runtime.cat]
   icon: assets/windows/icon.ico
   target:
     - target: nsis
