@@ -1020,7 +1020,10 @@ impl KernelHost {
     }
 
     #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-    pub async fn try_wake_actor(self: &Arc<Self>, actor_id: &str) {
+    pub fn try_wake_actor<'a>(self: &'a Arc<Self>, actor_id: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output=()> + Send + 'a>> {
+        // Explicit future type breaks the recursive scheduler → actor RPC →
+        // post-admit wake Send-inference cycle.
+        Box::pin(async move {
         if self.active.contains_key(actor_id) || self.actor_processes.contains_key(actor_id) {
             return;
         }
@@ -1071,6 +1074,7 @@ impl KernelHost {
             host.publish_new_journal_events(&actor_id);
             if let Err(error)=result { warn!(%actor_id,%error,"Windows fixture generation failed"); }
         });
+        })
     }
 
     /// Attempts to claim a lease and spawn the local harness process for `actor_id`.
