@@ -1,0 +1,22 @@
+extends: ./electron-builder.yml
+appId: com.duya.desktop.rpm
+productName: DUYA-Desktop
+extraMetadata:
+  desktopName: duya-desktop-new.desktop
+  duyaPackagedProfile: linux-rpm-isolated-v1
+directories:
+  output: release-rpm
+linux:
+  executableName: duya-desktop-new
+  syncDesktopName: true
+  desktop:
+    entry:
+      Name: DUYA Desktop (new)
+      StartupWMClass: duya-desktop-new
+  target: rpm
+rpm:
+  packageName: duya-desktop-new
+  artifactName: DUYA-${version}-${arch}.rpm
+  fpm:
+    - --rpm-rpmbuild-define
+    - _build_id_links none

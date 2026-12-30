@@ -1,0 +1,78 @@
+name: Linux RPM candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pin source and build Kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain=v1)"
+          echo "DUYA_CANDIDATE_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "DUYA_CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          cargo build --manifest-path kernel/Cargo.toml --locked --release -p kerneld --bin duya-kerneld
+      - name: Install packaging and smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap rpm cpio xvfb xauth
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - name: Build RPM candidate
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          npm run -w @duya/desktop build
+          node apps/desktop/scripts/check-shell.mjs
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform linux --arch x64
+          node apps/desktop/scripts/stage-bundled-coding.mjs
+          npm exec -w @duya/desktop -- electron-builder --config electron-builder.rpm.yml --linux rpm --x64 --publish never
+          node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux --arch x64 --resources "$PWD/apps/desktop/release-rpm/linux-unpacked/resources"
+      - name: Verify RPM payload and launch it
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          rpm="apps/desktop/release-rpm/DUYA-$version-x86_64.rpm"
+          test -s "$rpm"
+          test "$(rpm -qp --qf '%{VERSION}' "$rpm")" = "$version"
+          test "$(rpm -qp --qf '%{ARCH}' "$rpm")" = x86_64
+          mkdir -p "$RUNNER_TEMP/rpm-root"
+          rpm2cpio "$rpm" | (cd "$RUNNER_TEMP/rpm-root" && cpio -idm --quiet)
+          mapfile -t asars < <(find "$RUNNER_TEMP/rpm-root" -type f -path '*/resources/app.asar')
+          test "${#asars[@]}" -eq 1
+          appdir=$(dirname "$(dirname "${asars[0]}")")
+          test -x "$appdir/duya-desktop-new"
+          diff -qr apps/desktop/release-rpm/linux-unpacked "$appdir"
+          jq -e --arg sha "$GITHUB_SHA" '.sourceCommit == $sha and .platform == "linux" and .arch == "x64"' apps/desktop/dist-electron/bin/kernel-candidate.json
+          DUYA_SMOKE_BINARY="$appdir/duya-desktop-new" timeout 180s xvfb-run -a node --input-type=module -e 'process.argv[2] = process.env.DUYA_SMOKE_BINARY; await import("./apps/desktop/scripts/smoke-release-preflight.mjs"); process.exit(0)' 
+          mkdir "$RUNNER_TEMP/candidate"
+          cp "$rpm" "$RUNNER_TEMP/candidate/"
+          cp apps/desktop/dist-electron/bin/kernel-candidate.json "$RUNNER_TEMP/candidate/"
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum "$(basename "$rpm")" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-rpm-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 7

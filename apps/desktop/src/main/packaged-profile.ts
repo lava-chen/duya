@@ -9,8 +9,10 @@ interface ProfileApp {
   setPath(name: "userData" | "sessionData", value: string): void;
 }
 
-const PROFILE = "linux-rpm-preview-v1";
-const EXECUTABLE = "duya-preview";
+const PROFILES = [
+  { profile: "linux-rpm-preview-v1", executable: "duya-preview", desktop: "duya-preview.desktop", root: ".duya-preview-rpm" },
+  { profile: "linux-rpm-isolated-v1", executable: "duya-desktop-new", desktop: "duya-desktop-new.desktop", root: ".duya-desktop-rpm" },
+] as const;
 
 function makePrivateDirectory(path: string) {
   try { mkdirSync(path, { mode: 0o700 }); }
@@ -25,14 +27,15 @@ export function applyPackagedProfile(app: ProfileApp) {
   if (!app.isPackaged || process.platform !== "linux") return;
   // This marker is embedded in the packaged app, not supplied by the launcher/environment.
   const metadata = JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8"));
-  const renamedExecutable = basename(app.getPath("exe")) === EXECUTABLE;
-  if (!renamedExecutable && metadata.duyaPackagedProfile === undefined) return;
-  if (!renamedExecutable || metadata.duyaPackagedProfile !== PROFILE || metadata.desktopName !== "duya-preview.desktop") {
-    throw new Error("DUYA Preview package identity does not match its executable.");
+  const executable = basename(app.getPath("exe"));
+  const selected = PROFILES.find(item => item.profile === metadata.duyaPackagedProfile);
+  if (!selected && metadata.duyaPackagedProfile === undefined && !PROFILES.some(item => item.executable === executable)) return;
+  if (!selected || selected.executable !== executable || metadata.desktopName !== selected.desktop) {
+    throw new Error("DUYA package identity does not match its executable.");
   }
   const home = homedir();
   if (!isAbsolute(home)) throw new Error("DUYA Preview requires an absolute home directory.");
-  const root = join(home, ".duya-preview-rpm");
+  const root = join(home, selected.root);
   const state = join(root, "state");
   const electron = join(root, "electron");
   const socket = join(state, "kernel.sock");
