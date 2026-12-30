@@ -134,3 +134,14 @@ revocation/disconnect. This is not a receipt from a real external model API,
 nor proof of a productive Windows Harness; trusted host profile/account
 snapshot admission, publisher authentication, provider registry/actor lease
 integration and installed product startup remain required.
+
+The verified direct-profile snapshot selector reads only the fixed private
+`models.json` handle under the same state lease. It requires one exact
+profile ID already registered as a route, the explicit matching endpoint,
+a supported direct protocol/model, and HTTPS (or loopback HTTP). Duplicate,
+missing, mismatched and account-backed/fallback profiles are refused; the
+ordinary environment/account selectors are not invoked. Only the selected
+minimal profile is serialized into the private configure call, and the type
+does not implement Debug or general serialization because it can contain a
+credential. Provider registry mounting, actual external model call, actor
+lease and supported Harness capabilities remain gated.

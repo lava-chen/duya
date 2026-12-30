@@ -123,6 +123,67 @@ fn valid_profile(value: &str) -> bool {
         })
 }
 
+/// A direct-profile-only snapshot selected by the trusted Windows state
+/// owner. Do not derive Debug/Serialize: it may contain a model API key.
+/// The only emitted wire form is the private native worker configure call.
+#[cfg(windows)]
+pub struct WindowsDirectModelSnapshot {
+    resource: String,
+    endpoint: String,
+    id: String,
+    protocol: String,
+    model: String,
+    provider_id: Option<String>,
+    api_key: Option<String>,
+}
+
+#[cfg(windows)]
+impl WindowsDirectModelSnapshot {
+    pub fn resource(&self) -> &str { &self.resource }
+    pub fn endpoint(&self) -> &str { &self.endpoint }
+
+    pub fn configure_call(&self, id: &str) -> Result<duya_protocol::WireFrame, String> {
+        if !valid_name(id) { return Err("invalid native profile configure call id".into()); }
+        let mut profile = serde_json::json!({
+            "id": self.id, "protocol": self.protocol, "upstreamModel": self.model,
+            "baseUrl": self.endpoint,
+        });
+        if let Some(provider) = &self.provider_id { profile["providerId"] = serde_json::json!(provider); }
+        if let Some(key) = &self.api_key { profile["apiKey"] = serde_json::json!(key); }
+        Ok(duya_protocol::WireFrame::Call {
+            id: id.into(), epoch: None, op: "provider.bridge.configure".into(),
+            payload: serde_json::json!({
+                "protocol_version": 2, "resource": self.resource,
+                "required_model_endpoint": self.endpoint, "profile": profile,
+            }),
+        })
+    }
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DirectProfile {
+    id: String,
+    protocol: String,
+    upstream_model: String,
+    base_url: String,
+    provider_id: Option<String>,
+    api_key: Option<String>,
+    #[serde(rename = "inputMicrosUsdPerMTok")]
+    input_micros_usd_per_m_tok: Option<f64>,
+    #[serde(rename = "outputMicrosUsdPerMTok")]
+    output_micros_usd_per_m_tok: Option<f64>,
+    context_window: Option<u64>,
+    #[serde(rename = "selectionOnly")]
+    _selection_only: Option<bool>,
+}
+
+#[cfg(windows)]
+fn bounded_text(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
 impl ModelServiceRoutes {
     #[cfg(unix)]
     pub fn load(data_dir: &Path) -> Result<Self, String> {
@@ -168,6 +229,67 @@ impl ModelServiceRoutes {
             Err(error) => return Err(format!("cannot open verified {CONFIG_NAME}: {error}")),
         };
         Self::read_verified(file, false)
+    }
+
+    /// Select exactly one direct legacy API-key profile from the verified
+    /// model inventory. No default/first profile inference, account-backed
+    /// credential lookup or environment fallback. The configured route must
+    /// match the explicit profile endpoint; remote model traffic must use
+    /// HTTPS, not plaintext HTTP.
+    #[cfg(windows)]
+    pub fn verified_windows_direct_snapshot(
+        &self,
+        lease: &kernel_environment::trusted_config::WindowsStateLease<'_>,
+        resource: &str,
+    ) -> Result<WindowsDirectModelSnapshot, String> {
+        let profile_id = resource.strip_prefix("/models/").filter(|id| valid_profile(id))
+            .ok_or_else(|| "invalid exact native model resource".to_string())?;
+        let route = self.route(resource)
+            .ok_or_else(|| "native model resource is not configured".to_string())?;
+        let endpoint = route.endpoint();
+        const LIMIT: u64 = 1024 * 1024;
+        let file = lease.open_model_profiles_config().map_err(|_| "cannot open verified model profiles".to_string())?;
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| "cannot read verified model profiles".to_string())?;
+        if bytes.len() as u64 > LIMIT { return Err("verified model profiles exceed size limit".into()); }
+        let inventory: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "invalid verified model inventory".to_string())?;
+        let profiles = if let Some(array) = inventory.as_array() { array }
+            else {
+                inventory.as_object().filter(|obj| obj.len() == 1)
+                    .and_then(|obj| obj.get("profiles")).and_then(|v| v.as_array())
+                    .ok_or_else(|| "invalid verified model inventory".to_string())?
+            };
+        let mut matches = profiles.iter().filter(|v| v.get("id").and_then(|v| v.as_str()) == Some(profile_id));
+        let selected = matches.next().ok_or_else(|| "exact native model profile missing".to_string())?;
+        if matches.next().is_some() { return Err("exact native model profile is ambiguous".into()); }
+        let direct: DirectProfile = serde_json::from_value(selected.clone())
+            .map_err(|_| "native snapshot requires an explicit direct model profile, not account/runtime fallback".to_string())?;
+        let rate_ok = |rate: Option<f64>| rate.is_none_or(|v| v.is_finite() && v >= 0.0);
+        if direct.id != profile_id || !matches!(direct.protocol.as_str(), "openai" | "anthropic")
+            || !bounded_text(&direct.upstream_model, 240) || direct.base_url != endpoint
+            || !bounded_text(endpoint, 2048) || endpoint.chars().any(char::is_whitespace)
+            || direct.api_key.as_deref().is_some_and(|key| !bounded_text(key, 8192))
+            || direct.provider_id.as_deref().is_some_and(|id| !valid_name(id))
+            || !rate_ok(direct.input_micros_usd_per_m_tok) || !rate_ok(direct.output_micros_usd_per_m_tok)
+            || direct.context_window == Some(0) {
+            return Err("native model profile does not match the configured route".into());
+        }
+        let url = url::Url::parse(endpoint).map_err(|_| "invalid native model endpoint".to_string())?;
+        let loopback = match url.host() {
+            Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+            Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+            None => false,
+        };
+        if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+            return Err("native model endpoint requires HTTPS or loopback HTTP".into());
+        }
+        Ok(WindowsDirectModelSnapshot {
+            resource: resource.into(), endpoint: endpoint.into(), id: direct.id,
+            protocol: direct.protocol, model: direct.upstream_model,
+            provider_id: direct.provider_id, api_key: direct.api_key,
+        })
     }
 
     #[cfg(any(unix, windows))]
@@ -469,6 +591,56 @@ mod tests {
         }
         // Plain path loader remains fail-closed; only a verified lease can read it.
         assert!(ModelServiceRoutes::load(&path).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_snapshot_selects_exact_direct_profile_and_rejects_mismatch_fallback_and_duplicates() {
+        use kernel_environment::trusted_config::WindowsStateRoot;
+        use serde_json::json;
+        let parent = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+        let path = parent.path().join("state");
+        drop(WindowsStateRoot::create_new(&path).unwrap());
+        std::fs::write(path.join(CONFIG_NAME), CONFIG).unwrap();
+        let profiles = path.join("models.json");
+        let profile = json!({"id":"strata","protocol":"openai","upstreamModel":"fixture",
+            "baseUrl":"http://127.0.0.1:18876/v1","apiKey":"fixture-token"});
+        let write = |items: serde_json::Value| std::fs::write(&profiles, serde_json::to_vec(&json!({"profiles":items})).unwrap()).unwrap();
+        let fallback = json!({"id":"default","protocol":"openai","upstreamModel":"other","baseUrl":"http://127.0.0.1:18876/v1"});
+        write(json!([profile.clone(), fallback.clone()]));
+        {
+            let root = WindowsStateRoot::acquire(&path).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            let routes = ModelServiceRoutes::load_verified_windows(&lease).unwrap();
+            let snapshot = routes.verified_windows_direct_snapshot(&lease, "/models/strata").unwrap();
+            assert_eq!(snapshot.resource(), "/models/strata");
+            assert_eq!(snapshot.endpoint(), "http://127.0.0.1:18876/v1");
+            let frame = snapshot.configure_call("private-configure").unwrap();
+            assert!(matches!(frame, duya_protocol::WireFrame::Call { op, payload, .. }
+                if op == "provider.bridge.configure" && payload["resource"] == "/models/strata"
+                && payload["profile"]["apiKey"] == "fixture-token" && payload["profile"]["upstreamModel"] == "fixture"));
+            assert!(routes.verified_windows_direct_snapshot(&lease, "/models/local:qwen").is_err());
+            assert!(routes.verified_windows_direct_snapshot(&lease, "/models/default").is_err());
+        }
+
+        let mut mismatched = profile.clone();
+        mismatched["baseUrl"] = json!("http://127.0.0.1:19999/v1");
+        let account = json!({"id":"strata","providerId":"openai","modelId":"fixture","accountId":"do-not-read"});
+        for items in [json!([profile.clone(), profile.clone()]), json!([mismatched]), json!([account]), json!([fallback])] {
+            write(items);
+            let root = WindowsStateRoot::acquire(&path).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            let routes = ModelServiceRoutes::load_verified_windows(&lease).unwrap();
+            assert!(routes.verified_windows_direct_snapshot(&lease, "/models/strata").is_err());
+        }
+        write(json!([profile]));
+        let acl = std::process::Command::new("icacls.exe").arg(&profiles)
+            .args(["/grant", "*S-1-1-0:(R)"]).output().unwrap();
+        assert!(acl.status.success(), "{acl:?}");
+        let root = WindowsStateRoot::acquire(&path).unwrap();
+        let lease = root.acquire_instance_lease().unwrap();
+        let routes = ModelServiceRoutes::load_verified_windows(&lease).unwrap();
+        assert!(routes.verified_windows_direct_snapshot(&lease, "/models/strata").is_err());
     }
 
     #[cfg(unix)]

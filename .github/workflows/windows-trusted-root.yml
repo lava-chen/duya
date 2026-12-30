@@ -114,6 +114,5 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx --no-install vitest run packages/ai/src/testing/kernel/private-provider-stream.test.ts apps/desktop/scripts/windows-provider-worker-private.test.ts packages/ai/src/testing/kernel/kernel-provider.test.ts
-          npm run -w @duya/ai build
-          npm run -w @duya/client build
+          node scripts/build-packages.mjs --target @duya/client
           node scripts/check-ai-boundaries.mjs

@@ -234,7 +234,17 @@ impl WindowsStateLease<'_> {
     /// Hold its verified private handle while reading, and never resolve a
     /// path or executable from an untrusted route request.
     pub fn open_model_services_config(&self) -> io::Result<File> {
-        let path = self.root.path.join("model-services.toml");
+        self.open_fixed_private("model-services.toml")
+    }
+
+    /// Read only the fixed model profile inventory while the state owner is
+    /// live. This is not an arbitrary file reader or an account store mount.
+    pub fn open_model_profiles_config(&self) -> io::Result<File> {
+        self.open_fixed_private("models.json")
+    }
+
+    fn open_fixed_private(&self, name: &'static str) -> io::Result<File> {
+        let path = self.root.path.join(name);
         let file = open_regular_at(&path)?;
         check_state_file(&file, &path)?;
         Ok(file)

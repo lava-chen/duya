@@ -371,6 +371,11 @@ function privateSnapshot(value: unknown): PrivateSnapshot {
   // Checks canonical endpoint syntax and prevents redirection or routing
   // outside the exact configured origin/path at actual fetch time.
   requireModelEndpoint(value.required_model_endpoint, raw.baseUrl);
+  const url = new URL(value.required_model_endpoint);
+  const local = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+    throw new Error("Private model endpoint requires HTTPS or loopback HTTP");
+  }
   const profile: ModelProfileConfig = Object.freeze({
     id: raw.id, protocol: raw.protocol, upstreamModel: raw.upstreamModel,
     baseUrl: value.required_model_endpoint,

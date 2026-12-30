@@ -107,6 +107,12 @@ describe("private versioned model worker transport", () => {
     h.send("bad", "provider.bridge.configure", { ...snapshot, profile: { ...profile, accountId: "forbidden" } });
     await h.finished;
     h.close();
+    const remote = wireHarness();
+    remote.send("bad-http", "provider.bridge.configure", { ...snapshot,
+      required_model_endpoint: "http://example.test/v1",
+      profile: { ...profile, baseUrl: "http://example.test/v1" } });
+    await remote.finished;
+    remote.close();
     const second = wireHarness();
     await second.configure();
     second.send("again", "provider.bridge.configure", snapshot);
