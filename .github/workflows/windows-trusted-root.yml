@@ -106,6 +106,29 @@ jobs:
         shell: pwsh
         run: kernel/crates/kernel-local-ipc/tests/fixtures/windows-publisher-fixture.ps1 -TargetTriple "${{ matrix.triple }}"
 
+  native-process-boundary:
+    name: Windows ${{ matrix.arch }} disposable LPAC boundary
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64}
+          - {runner: windows-11-arm, arch: arm64}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+      - name: Validate native LPAC boundary with actual Node positive and negative controls
+        shell: pwsh
+        run: |
+          node -e 'if (process.arch !== "${{ matrix.arch }}") process.exit(1)'
+          ./kernel/tests/windows/check-appcontainer-boundary.ps1
   linux-private-regression:
     name: Linux shared provider and routing regression
     runs-on: ubuntu-latest

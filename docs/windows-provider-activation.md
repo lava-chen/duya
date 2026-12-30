@@ -298,3 +298,25 @@ delivery. The preload API filters pushes by session, and the renderer adapter
 rejects unknown/late subscription IDs. This is tested with the actual native
 owner SDK process and the real Main/renderer adapter; it is not a claim that
 the installed Electron UI launches normal product sessions.
+
+### Minimal Windows process boundary proof (not product integration)
+
+The host must not treat a custom JavaScript Harness as confined simply because
+its SDK only accepts limited RPC operations. Windows-native direct file,
+network and process access must be prevented before admitting untrusted code.
+The diagnostic starts with a disposable zero-capability LPAC profile (see
+[Microsoft AppContainer launch](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)).
+A fresh copy of native Node and its probe receives only explicit read/execute
+access. The parent starts it suspended with a minimal environment, no inherited
+handles, and no-child policy, inspects its exact AppContainer SID, zero
+capabilities and LPAC token, joins a one-process kill-on-close Job, and checks
+the exact Job membership before resuming. The same executable/probe first
+runs unrestricted as a positive control. Actual Node direct reads/writes of
+a private test file, loopback TCP to a listening local fixture, direct child
+spawn and parent environment leakage are then denied. The test profile and
+copy are removed; no firewall/host trust settings or production data change.
+This first proof is separate from the production launcher. A real Harness
+requires approved artifact staging with retained identity and read-only ACL,
+explicit inherited-handle allowlist for the owned SDK channel, token/job
+verification per launch, and crash-safe profile cleanup. Unsupported file,
+exec and network grants remain denied; no default Windows Serve activation.
