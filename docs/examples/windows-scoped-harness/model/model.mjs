@@ -4,8 +4,9 @@ try{
   const boot=await harness.bootstrap();
   let checkpoint=boot.checkpoint?.cp_seq??0;
   const grant=boot.grants.find(g=>g.resource_pattern.startsWith("/models/")&&g.actions.includes("complete"));
+  const queued=[];
   while(!harness.abortSignal.aborted){
-    const message=await harness.receive({timeoutMs:4000});
+    const message=queued.shift() ?? await harness.receive({timeoutMs:4000});
     if(message){
       let resultText="No model permission was approved for this session.";
       if(grant){
@@ -17,6 +18,9 @@ try{
       const receipt=await harness.commit({expectedCheckpointSeq:checkpoint,ackedSeqs:[message.seq],events:[{event_type:"assistant.message",payload:{text:resultText}}]});
       checkpoint=receipt.cp_seq;
     }
-    const parked=await harness.park({expectedCheckpointSeq:checkpoint,reason:"idle"});if(parked.parked)break;
+    if(queued.length)continue;
+    const parked=await harness.park({expectedCheckpointSeq:checkpoint,reason:"idle"});checkpoint=parked.cp_seq;
+    if(parked.parked)break;
+    queued.push(...parked.next_messages);
   }
 }finally{await harness.close();}

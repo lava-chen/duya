@@ -2598,8 +2598,20 @@ impl KernelHost {
         {
             if !terminated {
                 self.active.remove_if(actor_id, |_, h| h.epoch == epoch);
+                // A Windows park commits durable state but the actual LPAC
+                // process may still be exiting. Keep the tracking entry
+                // until the native job has terminated and lease reconciliation
+                // completes; disable/owner shutdown cannot report early.
+                #[cfg(not(windows))]
                 self.actor_processes
                     .remove_if(actor_id, |_, (ep, _)| *ep == epoch);
+                #[cfg(windows)]
+                if let Some(stop)=self.actor_processes.get(actor_id).and_then(|process| (process.value().0==epoch).then(||process.value().1.clone())){
+                    // A parked lease cannot keep the single restricted
+                    // process slot indefinitely. Allow the park reply to
+                    // drain, then cancel only this exact generation.
+                    tokio::spawn(async move{tokio::time::sleep(Duration::from_secs(2)).await;stop.cancel();});
+                }
             }
             for id in cascaded_actor_ids {
                 self.notify_killed_actor(id);

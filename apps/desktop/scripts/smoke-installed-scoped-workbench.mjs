@@ -83,7 +83,7 @@ try{
   await window.getByTestId("win-create").click();
   await send("first independent turn","echo 1: first independent turn");
   await expect(window.getByTestId("win-actor-status")).toContainText("PARKED",{timeout:30000});
-  await expect(window.getByTestId("win-actor-status")).toContainText("checkpoint 1");
+  await expect(window.getByTestId("win-actor-status")).toContainText("checkpoint 2"); // commit + park transaction
   await close();await open();
   await expect(window.getByTestId("win-artifact-example.scoped-echo")).toContainText("Enabled");
   await window.getByTestId("win-session").filter({hasText:"scoped-echo"}).click();
@@ -91,7 +91,9 @@ try{
   await expect(window.getByTestId("win-resume")).toBeEnabled();await window.getByTestId("win-resume").click();
   await send("second independent turn","echo 2: second independent turn");
   await expect(window.getByTestId("win-actor-status")).toContainText("PARKED",{timeout:30000});
-  await expect(window.getByTestId("win-actor-status")).toContainText("checkpoint 2");
+  await expect(window.getByTestId("win-actor-status")).toContainText("checkpoint 4");
+  await expect(window.getByTestId("win-journal").locator("article").filter({hasText:"echo 1: first independent turn"})).toHaveCount(1);
+  await expect(window.getByTestId("win-journal").locator("article").filter({hasText:"echo 2: second independent turn"})).toHaveCount(1);
   // Configure the exact direct profile through the real packaged UI. Test
   // token goes to the native private owner store, never the restricted actor.
   await setDialog(path.join(consumer,"artifact-model"),1);
