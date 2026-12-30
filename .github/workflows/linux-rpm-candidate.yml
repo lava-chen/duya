@@ -63,7 +63,8 @@ jobs:
           test -x "$appdir/duya-desktop-new"
           diff -qr apps/desktop/release-rpm/linux-unpacked "$appdir"
           jq -e --arg sha "$GITHUB_SHA" '.sourceCommit == $sha and .platform == "linux" and .arch == "x64"' apps/desktop/dist-electron/bin/kernel-candidate.json
-          DUYA_SMOKE_BINARY="$appdir/duya-desktop-new" timeout 180s xvfb-run -a node --input-type=module -e 'process.argv[2] = process.env.DUYA_SMOKE_BINARY; await import("./apps/desktop/scripts/smoke-release-preflight.mjs"); process.exit(0)' 
+          mkdir -p "$RUNNER_TEMP/smoke-home"
+          HOME="$RUNNER_TEMP/smoke-home" DUYA_SMOKE_BINARY="$appdir/duya-desktop-new" timeout 180s xvfb-run -a node --input-type=module -e 'process.argv[2] = process.env.DUYA_SMOKE_BINARY; await import("./apps/desktop/scripts/smoke-release-preflight.mjs"); process.exit(0)' 
           mkdir "$RUNNER_TEMP/candidate"
           cp "$rpm" "$RUNNER_TEMP/candidate/"
           cp apps/desktop/dist-electron/bin/kernel-candidate.json "$RUNNER_TEMP/candidate/"
