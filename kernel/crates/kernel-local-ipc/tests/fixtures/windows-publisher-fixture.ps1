@@ -108,6 +108,11 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'signed native scoped owner integration failed' }
   node sdk/typescript/packages/client-sdk/test/windows-scoped-owner-loss-fixture.mjs
   if ($LASTEXITCODE -ne 0) { throw 'signed native owner disconnect integration failed' }
+  $env:DUYA_TEST_SCOPED_ACTIVE_MODEL_BUNDLE = Join-Path $fixture 'approved-scoped-active-model-loss.mjs'
+  npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/windows-scoped-active-model-loss.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$env:DUYA_TEST_SCOPED_ACTIVE_MODEL_BUNDLE"
+  if ($LASTEXITCODE -ne 0) { throw 'active model loss fixture bundle failed' }
+  node sdk/typescript/packages/client-sdk/test/windows-scoped-active-model-loss-fixture.mjs
+  if ($LASTEXITCODE -ne 0) { throw 'signed native active model loss integration failed' }
   $env:DUYA_TEST_LPAC_MODEL_BUNDLE = Join-Path $fixture 'approved-lpac-model.mjs'
   npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-stdio-model-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$env:DUYA_TEST_LPAC_MODEL_BUNDLE"
   if ($LASTEXITCODE -ne 0) { throw 'approved SDK model fixture bundle failed' }

@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import {mkdtemp,rm,lstat} from "node:fs/promises";
 import path from "node:path";
 import {createServer} from "node:http";
-import {once} from "node:events";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {setTimeout as delay} from "node:timers/promises";
@@ -65,35 +64,43 @@ async function waitExactGone(captured,limit=25000){
   do{alive=await exactAlive(captured);if(!alive.length)return [];await delay(300);}while(Date.now()<deadline);
   return alive;
 }
+async function stopExactWindowsProcess(row){
+  assert.ok(Number.isInteger(row.pid));assert.match(row.created,/^\d+$/);assert.equal(row.name.toLowerCase(),"duya.exe");
+  const script=`$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${row.pid}'; if($p -and $p.Name -ieq 'DUYA.exe' -and $p.CreationDate.ToUniversalTime().Ticks.ToString() -ceq '${row.created}') { Stop-Process -Id ${row.pid} -Force -ErrorAction Stop } else { throw 'exact test process identity changed' }`;
+  await runFile("pwsh",["-NoProfile","-NonInteractive","-Command",script],{timeout:10000,windowsHide:true});
+}
 async function crashElectron(wholeTree){
-  // This disposable runner owns this exact installed Electron process and
-  // its captured descendants. Main-only loss tests native owner lifetime;
-  // real user force-close recovery separately kills the complete app tree.
-  const process=app.process();assert.equal(process.exitCode,null);assert.ok(Number.isInteger(process.pid));
-  const captured=exactTree(await processSnapshot(),process.pid);
-  const native=captured.filter(row=>row.name.toLowerCase()!=="duya.exe");
-  assert(native.some(row=>row.name.toLowerCase()==="duya-kerneld.exe"),"fixture native owner not observed before crash");
-  const exited=once(process,"exit");
+  // Playwright's launch ChildProcess can be a wrapper. Obtain the actual
+  // Electron Main PID from the authenticated Main debugger connection and
+  // verify it is the installed image inside this exact fixture process tree.
+  const launcher=app.process();assert.ok(Number.isInteger(launcher.pid));
+  const mainIdentity=await app.evaluate(()=>({pid:process.pid,image:process.execPath}));
+  assert.equal(path.resolve(mainIdentity.image).toLowerCase(),path.resolve(process.argv[2]).toLowerCase());
+  const snapshot=await processSnapshot();const launched=snapshot.find(row=>row.pid===launcher.pid&&row.created);
+  assert(launched,"exact fixture launcher not observed");
+  const launchedTree=exactTree(snapshot,launcher.pid);
+  const main=mainIdentity.pid===launched.pid?launched:launchedTree.find(row=>row.pid===mainIdentity.pid);
+  assert(main,"actual Electron Main is not in exact fixture launch tree");assert.equal(main.name.toLowerCase(),"duya.exe");
+  const mainTree=exactTree(snapshot,main.pid);
+  const native=mainTree.filter(row=>row.name.toLowerCase()!=="duya.exe");
+  assert(native.some(row=>row.name.toLowerCase()==="duya-kerneld.exe"&&row.parent===main.pid),"actual Main's native relay not observed before crash");
+  const captured=[launched,...launchedTree];
+  console.log(`Crash diagnostic: exact launcher=${launched.pid}; actual Electron Main=${main.pid}; direct native relay(s)=${native.filter(row=>row.parent===main.pid).map(row=>row.pid).join(',')}; wholeTree=${wholeTree}`);
   let taskkillError;
-  if(wholeTree){try{await runFile("taskkill.exe",["/PID",String(process.pid),"/T","/F"],{timeout:15000,windowsHide:true});}catch(error){taskkillError=error;}}
-  else assert.equal(process.kill("SIGKILL"),true);
-  await Promise.race([exited,delay(10000).then(()=>{throw Error("fixture Electron did not exit");})]);
+  if(wholeTree){try{await runFile("taskkill.exe",["/PID",String(launched.pid),"/T","/F"],{timeout:15000,windowsHide:true});}catch(error){taskkillError=error;}}
+  else await stopExactWindowsProcess(main);
   app=undefined;window=undefined;
-  assert.deepEqual(await waitExactGone(native),[],"native owner/provider/actor descendants remained after actual Electron exit");
+  assert.deepEqual(await waitExactGone([main]),[],"actual Electron Main remained alive; cannot infer creator loss");
+  assert.deepEqual(await waitExactGone(native),[],"native owner/provider/actor descendants remained after verified Electron Main exit");
   if(wholeTree){assert.deepEqual(await waitExactGone(captured),[],"whole app tree still active");if(taskkillError)console.log("taskkill returned an error but all exact captured processes exited:",taskkillError.code);console.log("PASS: exact isolated app process tree force-close");}
   else{
-    // Chromium's orphan GPU/renderer helpers are not Duya native owners.
-    // Do not hide native leaks. Clean only exact captured Chromium helper
-    // identities in this disposable test, not arbitrary matching processes.
+    // Chromium's orphan GPU/renderer or launcher helpers are not Duya
+    // native owners. Do not hide native leaks; clean only these exact
+    // captured helper identities in the disposable test.
     const leftovers=await exactAlive(captured);
-    for(const row of leftovers){
-      assert.equal(row.name.toLowerCase(),"duya.exe");
-      assert.match(row.created,/^\d+$/);
-      const script=`$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${row.pid}'; if($p -and $p.Name -ieq 'DUYA.exe' -and $p.CreationDate.ToUniversalTime().Ticks.ToString() -ceq '${row.created}') { Stop-Process -Id ${row.pid} -Force -ErrorAction Stop }`;
-      await runFile("pwsh",["-NoProfile","-NonInteractive","-Command",script],{timeout:10000,windowsHide:true});
-    }
+    for(const row of leftovers)await stopExactWindowsProcess(row);
     assert.deepEqual(await waitExactGone(captured),[]);
-    console.log(`PASS: native owner descendants independently exited on Main-only loss; ${leftovers.length} captured Chromium helper(s) cleaned by disposable test, no Main-only GUI restart claim`);
+    console.log(`PASS: native owner descendants independently exited on verified Main-only loss; ${leftovers.length} captured Chromium helper(s) cleaned by disposable test, no Main-only GUI restart claim`);
   }
 }
 async function setDialog(folder,response){
