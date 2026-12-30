@@ -1,5 +1,6 @@
 import net from "node:net";
 import crypto from "node:crypto";
+import { Duplex } from "node:stream";
 import { retryProtocolOperation } from "./retry.mjs";
 import { isLeaseLostError } from "./safety.mjs";
 
@@ -17,6 +18,22 @@ export async function connectHarness(overrides = {}) {
   const actorId = overrides.actorId ?? process.env.DUYA_ACTOR_ID;
   const leaseToken = overrides.leaseToken ?? process.env.DUYA_LEASE_TOKEN;
   const warmToken = process.env.DUYA_WARM_TOKEN;
+  if (process.env.DUYA_HARNESS_TRANSPORT === "owned-stdio-v1") {
+    if (socketPath || warmToken || !actorId || !leaseToken || process.stdin.isTTY || process.stdout.isTTY) {
+      throw new Error("Invalid owned Harness stdio bootstrap");
+    }
+    // These credentials belong only to this process. Never choose a socket
+    // fallback, pass the token on to descendants, or retry after pipe loss.
+    delete process.env.DUYA_LEASE_TOKEN;
+    delete process.env.DUYA_ACTOR_ID;
+    delete process.env.DUYA_HARNESS_TRANSPORT;
+    const conn = new HarnessConnection(null, actorId, true);
+    await conn._connectAndHello(leaseToken);
+    return conn;
+  }
+  if (process.platform === "win32") {
+    throw new Error("Windows Harness requires host-owned stdio; unverified sockets unsupported");
+  }
   if (socketPath && warmToken && !actorId && !leaseToken) {
     const template = process.env.DUYA_WARM_TEMPLATE ?? "";
     const conn = new HarnessConnection(socketPath, "");
@@ -33,7 +50,8 @@ export async function connectHarness(overrides = {}) {
 }
 
 class HarnessConnection {
-  constructor(socketPath, actorId) {
+  constructor(socketPath, actorId, ownedStdio = false) {
+    this._ownedStdio = ownedStdio;
     this._socketPath = socketPath;
     this.actorId = actorId;
     this.epoch = 0;
@@ -94,21 +112,30 @@ class HarnessConnection {
   }
 
   async _openSocket() {
-    await new Promise((resolve, reject) => {
-      const sock = net.createConnection(this._socketPath, () => resolve());
-      sock.once("error", reject);
-      this._socket = sock;
-    });
+    if (this._ownedStdio) {
+      this._socket = Duplex.from({ readable: process.stdin, writable: process.stdout });
+    } else {
+      await new Promise((resolve, reject) => {
+        const sock = net.createConnection(this._socketPath, () => resolve());
+        sock.once("error", reject);
+        this._socket = sock;
+      });
+    }
 
     this._socket.setEncoding("utf8");
     this._socket.on("data", (chunk) => this._onData(chunk));
-    this._socket.on("close", () => {
+    const lost = (err) => {
       if (this._hbTimer) clearInterval(this._hbTimer);
-      for (const [, p] of this._pending) {
-        p.reject(new Error("kernel socket closed"));
-      }
+      if (this._ownedStdio) this._markLeaseLost(err);
+      for (const [, p] of this._pending) p.reject(err);
       this._pending.clear();
-    });
+      this._deltaHandlers.clear();
+    };
+    this._socket.on("close", () => lost(new Error("kernel transport closed")));
+    if (this._ownedStdio) {
+      this._socket.on("end", () => lost(new Error("owned kernel stream ended")));
+      this._socket.on("error", lost);
+    }
   }
 
   async _helloAndStartHeartbeat(leaseToken) {
@@ -157,6 +184,10 @@ class HarnessConnection {
 
   _onData(chunk) {
     this._buffer += chunk;
+    if (this._ownedStdio && Buffer.byteLength(this._buffer) > 4 * 1024 * 1024) {
+      this._socket.destroy(new Error("owned Harness frame exceeds limit"));
+      return;
+    }
     let nl;
     while ((nl = this._buffer.indexOf("\n")) !== -1) {
       const line = this._buffer.slice(0, nl);
@@ -166,6 +197,10 @@ class HarnessConnection {
       try {
         frame = JSON.parse(line);
       } catch {
+        if (this._ownedStdio) {
+          this._socket.destroy(new Error("malformed owned Harness frame"));
+          return;
+        }
         continue;
       }
       if (frame.frame === "reply") {
@@ -199,6 +234,7 @@ class HarnessConnection {
   }
 
   _rawCall(op, epoch, payload, onDelta, explicitId) {
+    if (this._ownedStdio && this._leaseLost) return Promise.reject(new Error("owned Harness lease lost"));
     const id = explicitId ?? `c_${++this._callSeq}`;
     if (onDelta) this._deltaHandlers.set(id, onDelta);
     const frame = { frame: "call", id, epoch, op, payload };
@@ -527,6 +563,7 @@ class HarnessConnection {
       this._hbTimer = null;
     }
     this._socket?.end();
+    if (this._ownedStdio) process.stdin.pause();
   }
 }
 

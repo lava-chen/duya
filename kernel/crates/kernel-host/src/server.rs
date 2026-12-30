@@ -521,6 +521,8 @@ enum LocalIngress {
     Harness,
     #[cfg(windows)]
     VerifiedWindowsOwner,
+    #[cfg(windows)]
+    VerifiedWindowsHarness,
 }
 
 impl LocalIngress {
@@ -528,6 +530,8 @@ impl LocalIngress {
         match self {
             #[cfg(unix)]
             Self::Harness => false,
+            #[cfg(windows)]
+            Self::VerifiedWindowsHarness => false,
             _ => true,
         }
     }
@@ -588,7 +592,7 @@ async fn handle_connection(
     } else {
         LocalIngress::Peer
     };
-    handle_local_stream(host, stream, shutdown, ingress).await;
+    handle_local_stream(host, stream, shutdown, ingress, None).await;
 }
 
 /// Only a capability returned by the process-bound native pipe acceptor can
@@ -614,10 +618,75 @@ pub async fn run_verified_windows_owner_stream(
         stream,
         connection_shutdown.clone(),
         LocalIngress::VerifiedWindowsOwner,
+        None,
     )
     .await;
     connection_shutdown.cancel();
     let _ = watch.await;
+}
+
+/// Diagnostic actor-scoped subprocess transport. This is not scheduler
+/// admission and must not be called by Serve until artifact provenance and
+/// sandbox policy are available. The host constructs the command and a fresh
+/// lease beforehand, and retains the real process and both anonymous pipes.
+#[cfg(windows)]
+pub async fn run_windows_owned_harness_preflight(
+    host: Arc<KernelHost>,
+    mut command: tokio::process::Command,
+    actor_id: String,
+    lease_token: String,
+    expected_epoch: LeaseEpoch,
+    shutdown: CancellationToken,
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let mut child = command
+        .env_remove("DUYA_KERNEL_SOCKET")
+        .env_remove("DUYA_WARM_TOKEN")
+        .env_remove("DUYA_WARM_TEMPLATE")
+        .env("DUYA_HARNESS_TRANSPORT", "owned-stdio-v1")
+        .env("DUYA_ACTOR_ID", &actor_id)
+        .env("DUYA_LEASE_TOKEN", lease_token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    let read = child.stdout.take().ok_or_else(|| std::io::Error::other("missing actor stdout"))?;
+    let write = child.stdin.take().ok_or_else(|| std::io::Error::other("missing actor stdin"))?;
+    let connection_shutdown = shutdown.child_token();
+    let mut connection = tokio::spawn(handle_local_stream(
+        host,
+        tokio::io::join(read, write),
+        connection_shutdown.clone(),
+        LocalIngress::VerifiedWindowsHarness,
+        Some((actor_id, expected_epoch)),
+    ));
+    let status = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {
+            let _ = child.kill().await;
+            child.wait().await
+        },
+        status = child.wait() => status,
+        _ = &mut connection => {
+            // On connection closure the SDK may be finishing a normal exit.
+            match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    child.wait().await
+                }
+            }
+        }
+    };
+    connection_shutdown.cancel();
+    // Cancellation and EOF must unwind the real host role/lease cleanup.
+    if !connection.is_finished() {
+        let _ = connection.await;
+    }
+    status
 }
 
 async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -625,6 +694,7 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
     stream: S,
     shutdown: CancellationToken,
     ingress: LocalIngress,
+    bound_actor: Option<(String, LeaseEpoch)>,
 ) {
     let conn_id = format!("conn_{}", Ulid::new());
     let (read_half, mut write_half) = tokio::io::split(stream);
@@ -744,6 +814,26 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
             continue;
         }
 
+        #[cfg(windows)]
+        if matches!(ingress, LocalIngress::VerifiedWindowsHarness) {
+            // Only the explicit fixture lifecycle is admitted now. Never
+            // attach owner, model, file, process, network or child-spawn
+            // authority to this transport merely because it is local.
+            if !matches!(op.as_str(), "hello" | "heartbeat" | "bootstrap" | "receive" | "commit") {
+                send_err(&out_tx, id, KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    "Windows actor transport is limited to diagnostic lifecycle",
+                ));
+                continue;
+            }
+            if !matches!(&role, ConnRole::Unbound) && op == "hello" {
+                send_err(&out_tx, id, KernelError::new(
+                    KernelErrorCode::Unauthorized, "actor already bound",
+                ));
+                break;
+            }
+        }
+
         if inference_owner {
             send_err(
                 &out_tx,
@@ -774,12 +864,25 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
                 let parsed: Result<HelloRequest, _> = serde_json::from_value(payload);
                 match parsed {
                     Ok(req) => {
+                        if bound_actor.as_ref().is_some_and(|(expected, _)| expected != &req.actor_id) {
+                            send_err(&out_tx, id, KernelError::new(
+                                KernelErrorCode::Unauthorized, "actor does not match owned process",
+                            ));
+                            break;
+                        }
                         let aid = req.actor_id.clone();
                         match host
                             .handle_hello(req, conn_id.clone(), out_tx.clone())
                             .await
                         {
                             Ok(reply) => {
+                                if bound_actor.as_ref().is_some_and(|(_, expected)| *expected != reply.epoch) {
+                                    host.on_harness_disconnect(&aid, reply.epoch, &conn_id).await;
+                                    send_err(&out_tx, id, KernelError::new(
+                                        KernelErrorCode::StaleEpoch, "owned process lease epoch changed",
+                                    ));
+                                    break;
+                                }
                                 role = ConnRole::Harness {
                                     actor_id: aid,
                                     epoch: reply.epoch,

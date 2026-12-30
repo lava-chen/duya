@@ -145,3 +145,17 @@ minimal profile is serialized into the private configure call, and the type
 does not implement Debug or general serialization because it can contain a
 credential. Provider registry mounting, actual external model call, actor
 lease and supported Harness capabilities remain gated.
+
+### Actor transport diagnostic (not scheduler activation)
+
+An isolated Windows test launches the actual Harness SDK through two
+host-owned anonymous standard-stream pipes; the host retains the child process,
+binds the verified role to a single already-claimed actor and expected lease
+epoch, and never offers a named endpoint or socket fallback. Only
+hello/heartbeat/bootstrap/receive/commit are admitted for this diagnostic.
+The fixture has no grants and commits an Echo result to the real SQLite
+ledger; negative fixtures attempt another actor, a stale epoch, and owner/file
+operations. This is not a sandbox or third-party harness authorization.
+The normal Serve path stays disabled pending package provenance, production
+actor launch / recovery, supported Windows capability policies, exact model
+mount admission, and installed Desktop-to-harness validation.

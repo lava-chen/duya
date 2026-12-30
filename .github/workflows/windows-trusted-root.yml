@@ -70,6 +70,8 @@ jobs:
           node -e 'if (process.arch !== "${{ matrix.arch }}") process.exit(1)'
           $env:DUYA_NATIVE_OWNER_PREFLIGHT = Join-Path $PWD 'kernel/target/${{ matrix.triple }}/debug/duya-kerneld.exe'
           node --test sdk/typescript/packages/client-sdk/test/owned-stdio.test.mjs
+          $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
+          cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-host --test windows_actor_stdio
 
       - name: Check Main-to-renderer IPC adapter using actual native owner SDK child
         shell: pwsh
