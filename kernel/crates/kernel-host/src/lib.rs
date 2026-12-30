@@ -12,8 +12,11 @@ mod workspace_files;
 mod workspace_review;
 pub mod server;
 pub mod state;
-#[cfg(windows)]
-pub mod windows_model_bridge;
+// windows_model_bridge.rs remains an unlinked activation prototype. The
+// current ProviderRegistry deliberately exposes no trusted-model mount on
+// Windows. Packaging verifies the native bridge binary, but cannot activate
+// the old host adapter until the authenticated ingress and registry gates
+// are implemented (docs/windows-provider-activation.md).
 
 pub use host::{KernelHost, KernelHostConfig};
 #[cfg(unix)]
