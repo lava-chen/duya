@@ -19,6 +19,8 @@ jobs:
         include:
           - {runner: windows-2025, arch: x64, profile: Ordinary}
           - {runner: windows-11-arm, arch: arm64, profile: Ordinary}
+          - {runner: windows-2025, arch: x64, profile: RegistryRead}
+          - {runner: windows-11-arm, arch: arm64, profile: RegistryRead}
           - {runner: windows-2025, arch: x64, profile: LpacDiagnosis}
           - {runner: windows-11-arm, arch: arm64, profile: LpacDiagnosis}
     steps:

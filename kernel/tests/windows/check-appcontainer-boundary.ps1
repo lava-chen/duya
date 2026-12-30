@@ -1,4 +1,4 @@
-param([ValidateSet("Ordinary","LpacDiagnosis")][string]$Mode="LpacDiagnosis")
+param([ValidateSet("Ordinary","LpacDiagnosis","RegistryRead")][string]$Mode="LpacDiagnosis")
 $ErrorActionPreference = 'Stop'
 Add-Type -Path "$PSScriptRoot/AppContainerBoundaryFixture.cs"
 $root = Join-Path $env:LOCALAPPDATA ("duya-boundary-test-"+[guid]::NewGuid().ToString('N'))
@@ -7,6 +7,9 @@ $secret = Join-Path $root "private.txt"
 $aap = Join-Path $root "all-app-packages-only.txt"
 $profile = "Duya.CI."+[guid]::NewGuid().ToString('N')
 $created = $false
+$registryKey = "Software\DuyaCI-"+[guid]::NewGuid().ToString("N")
+$registryPath = "HKCU:\"+$registryKey
+$registryCapability = if($Mode -eq "RegistryRead"){[AppContainerBoundaryFixture]::RegistryReadCapability()}else{""}
 $listener = $null
 try {
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -18,6 +21,8 @@ try {
   $static = Join-Path $stage "native-static.exe"
   $dynamic = Join-Path $stage "native-dynamic.exe"
   $source = Join-Path $PSScriptRoot "appcontainer-native-probe.c"
+  $regsource = Join-Path $PSScriptRoot "appcontainer-registry-probe.c"
+  $regprobe = Join-Path $stage "registry-probe.exe"
   $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
   $vs = & $vswhere -latest -products '*' -property installationPath
   if(!$vs){throw "MSVC toolchain unavailable for native diagnostic"}
@@ -31,6 +36,8 @@ if errorlevel 1 exit /b 1
 cl.exe /nologo /O1 /GS- /Zl /Fo"$root/static.obj" /Fe"$static" "$source" /link /SUBSYSTEM:CONSOLE /ENTRY:probe_entry /NODEFAULTLIB kernel32.lib
 if errorlevel 1 exit /b 1
 cl.exe /nologo /O1 /MD /DDUYA_DYNAMIC_CRT /Fo"$root/dynamic.obj" /Fe"$dynamic" "$source" /link /SUBSYSTEM:CONSOLE
+if errorlevel 1 exit /b 1
+cl.exe /nologo /O1 /MD /Fo"$root/registry.obj" /Fe"$regprobe" "$regsource" /link /SUBSYSTEM:CONSOLE advapi32.lib
 exit /b %errorlevel%
 "@ | Set-Content -LiteralPath $build -Encoding ascii
   & $env:ComSpec /d /c $build
@@ -49,7 +56,16 @@ exit /b %errorlevel%
   $aapAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,"FullControl","Allow"))
   $aapAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new("S-1-15-2-1"),"ReadAndExecute","Allow"))
   Set-Acl -LiteralPath $aap -AclObject $aapAcl
-  $sid = [AppContainerBoundaryFixture]::NewProfile($profile)
+  New-Item -Path $registryPath | Out-Null
+  New-ItemProperty -LiteralPath $registryPath -Name secret -Value "fixture-only" -PropertyType String | Out-Null
+  $regAcl=[Security.AccessControl.RegistrySecurity]::new()
+  $regAcl.SetOwner($user)
+  $regAcl.SetAccessRuleProtection($true,$false)
+  $regAcl.AddAccessRule([Security.AccessControl.RegistryAccessRule]::new($user,"FullControl","Allow"))
+  Set-Acl -LiteralPath $registryPath -AclObject $regAcl
+  & $regprobe control $registryKey
+  if($LASTEXITCODE -ne 0){throw "private registry positive control failed"}
+  $sid = [AppContainerBoundaryFixture]::NewProfile($profile,$registryCapability)
   $created = $true
   # Scope ACL to this disposable runtime only; never grant access to
   # the surrounding user profile, real state, or the private control file.
@@ -67,15 +83,15 @@ exit /b %errorlevel%
   $listener.AcceptTcpClient().Dispose()
 
   $matrix = @{}
-  $consoleModes = if($Mode -eq "Ordinary") { @(0) } else { @(0,0x08000000) }
-  $containerModes = if($Mode -eq "Ordinary") { @($false) } else { @($false,$true) }
+  $consoleModes = if($Mode -eq "LpacDiagnosis") { @(0,0x08000000) } else { @(0) }
+  $containerModes = if($Mode -eq "Ordinary") { @($false) } elseif($Mode -eq "RegistryRead") { @($true) } else { @($false,$true) }
   foreach($console in $consoleModes){
     foreach($lpac in $containerModes){
-      foreach($variant in @("native-static","native-dynamic","node-version","node-e","node-script")){
-        $image = switch($variant){"native-static"{$static};"native-dynamic"{$dynamic};default{$node}}
+      foreach($variant in @("native-static","native-dynamic","registry-probe","node-version","node-e","node-script")){
+        $image = switch($variant){"native-static"{$static};"native-dynamic"{$dynamic};"registry-probe"{$regprobe};default{$node}}
         $key = "lpac=$lpac console=0x$($console.ToString('x')) variant=$variant"
         try {
-          $exit = [AppContainerBoundaryFixture]::Run($sid,$image,$probe,$secret,$aap,$port,$stage,$lpac,$variant,[uint32]$console)
+          $exit = [AppContainerBoundaryFixture]::Run($sid,$image,$probe,$secret,$aap,$port,$stage,$lpac,$variant,[uint32]$console,$registryCapability,$registryKey)
           $matrix[$key] = $exit
           Write-Output "$key exit=$exit (0x$($exit.ToString('x8')))"
           if($listener.Pending()){
@@ -103,12 +119,19 @@ exit /b %errorlevel%
     foreach($lpac in $containerModes){
       $key="lpac=$lpac console=0x$($console.ToString('x')) variant=node-script"
       if($matrix[$key] -ne 0){throw "native process boundary unresolved: $key"}
+      $regKey="lpac=$lpac console=0x$($console.ToString('x')) variant=registry-probe"
+      if($matrix[$regKey] -ne 0){throw "private registry boundary unresolved: $regKey"}
     }
   }
   if([IO.File]::ReadAllText($secret) -ne "fixture-only"){throw "unexpected file modification"}
+  if((Get-ItemPropertyValue -LiteralPath $registryPath -Name secret) -ne "fixture-only"){throw "unexpected private registry modification"}
+  & $regprobe control $registryKey
+  if($LASTEXITCODE -ne 0){throw "private registry post-control failed"}
   if(Test-Path (Join-Path $stage "write-control.txt")){throw "unexpected stage modification"}
   if($Mode -eq "Ordinary"){
     Write-Output "PASS ordinary AC only: exact zero-capability AppContainer token and one-process job verified; explicit three-pipe IO, direct private file and staged entry/dir write denial, no accepted loopback, direct child spawn denial, no parent secret environment. AAP-only file explicitly READABLE. Not LPAC or headless product proof."
+  }elseif($Mode -eq "RegistryRead"){
+    Write-Output "PASS LPAC registryRead diagnostic only: exactly the OS-derived single registryRead capability verified, private HKCU read/write denied, AAP-only file denied, real Node direct file/dir/network/process and owned IO controls. Original console flags only, NOT production."
   }else{
     Write-Output "PASS LPAC diagnosis: ordinary AAP-only read control and LPAC exclusion, headless mode, exact token/pipe/job and direct negative controls verified in disposable probe."
   }
@@ -116,5 +139,6 @@ exit /b %errorlevel%
   Remove-Item Env:DUYA_SANDBOX_PARENT_SENTINEL -ErrorAction SilentlyContinue
   if($listener){$listener.Stop()}
   if($created){[AppContainerBoundaryFixture]::RemoveProfile($profile)}
+  if(Test-Path -LiteralPath $registryPath){Remove-Item -LiteralPath $registryPath -Recurse -Force}
   if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
 }
