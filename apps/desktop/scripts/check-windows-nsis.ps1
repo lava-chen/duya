@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)][string] $Installer,
   [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string] $Architecture,
-  [switch] $PackagingOnly
+  [switch] $PackagingOnly,
+  [switch] $RequireOwnerPreflight
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
@@ -76,6 +77,28 @@ try {
   & (Join-Path $resources 'bin/duya-kerneld.exe') windows-ipc-self-test
   if ($LASTEXITCODE -ne 0) { throw 'Installed daemon IPC diagnostic failed.' }
   Write-Host 'PASS: native Windows NSIS clean install and installed payload parity.'
+  if ($RequireOwnerPreflight) {
+    # A real installed native launcher and private state root, not a fixture
+    # in the source tree. Health only; no product capability is enabled.
+    $ownerState = Join-Path $env:LOCALAPPDATA ("DUYA owner QA " + [guid]::NewGuid().ToString('N'))
+    if (Test-Path -LiteralPath $ownerState) { throw 'Owner QA state must be new.' }
+    try {
+      $wire = '{"frame":"call","id":"installed-owner","epoch":null,"op":"kernel.health","payload":{}}'
+      $replyText = $wire | & (Join-Path $resources 'bin/duya-kerneld.exe') windows-owner-stdio-preflight --data-dir $ownerState
+      if ($LASTEXITCODE -ne 0) { throw 'Installed owner stdio preflight failed.' }
+      $reply = $replyText | ConvertFrom-Json
+      if ($reply.id -cne 'installed-owner' -or -not $reply.ok -or
+          -not $reply.result.version -or @($reply.result.capabilities).Count -ne 0 -or
+          -not (Test-Path -LiteralPath (Join-Path $ownerState 'kernel.db') -PathType Leaf)) {
+        throw 'Installed owner host reply was not a real health-only result.'
+      }
+      Write-Host 'PASS: installed binary owner stdio health, retained private state and SQLite initialization; no product capabilities.'
+    } finally {
+      if (Test-Path -LiteralPath $ownerState) {
+        Remove-Item -LiteralPath $ownerState -Recurse -Force
+      }
+    }
+  }
   if ($PackagingOnly) {
     $state = Join-Path $root 'state-must-not-be-created'
     # Invoke in a separate process and require the specific fail-closed behavior.

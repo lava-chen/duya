@@ -85,8 +85,8 @@ jobs:
           version=$(node -p 'require("./apps/desktop/package.json").version')
           installer="apps/desktop/release/DUYA.Setup.$version.$QA_ARCH.exe"
           test -f "$installer"
-          pwsh -NoProfile -NonInteractive -File apps/desktop/scripts/check-windows-nsis.ps1 -Installer "$installer" -Architecture "$QA_ARCH" -PackagingOnly
-          printf 'Packaging-only pass. This installer is unsigned and product Kernel startup remains disabled. Not a release.\n' >> "$GITHUB_STEP_SUMMARY"
+          pwsh -NoProfile -NonInteractive -File apps/desktop/scripts/check-windows-nsis.ps1 -Installer "$installer" -Architecture "$QA_ARCH" -PackagingOnly -RequireOwnerPreflight
+          printf 'Packaging and actual installed health-only owner preflight pass. This installer is unsigned and product Kernel startup remains disabled. Not a release.\n' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: success()
         with:

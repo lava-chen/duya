@@ -45,3 +45,31 @@ Use the same environment setting for manual Windows NSIS candidates. Do not
 consider the build successful without verifying the installed binaries and
 payload against the staged receipt on the matching native architecture.
 The packaging-only test is not a product startup or release gate.
+
+## Staged owner transport and private state (activation branch only)
+
+The Windows retained state-root implementation uses ordinary local fixed-drive
+paths, verifies every directory handle and its owner/DACL, rejects reparse points
+and path aliases, and holds the verified chain without write/delete sharing.
+The fresh-root provisioner never modifies an existing root. SQLite uses fixed
+children only, after checking the database and sidecars for ordinary canonical
+file identity, single hard-link count and private ACL. The exclusive lock
+remains until the daemon exits. This policy trusts the current user and Windows
+system-administrator principals; it is not a Windows process sandbox.
+
+The new `windows-owner-stdio-preflight --data-dir <new-isolated-root>` command
+runs a real daemon child over the existing native owner bootstrap and verified
+pipe, checks its state and opens the actual SQLite store. It emits a correlated
+health reply through inherited stdio; all capabilities are deliberately empty,
+and non-health calls are denied. The hidden child cannot create state without
+a verified owner connection. Neither command is normal Desktop Serve, model
+invocation, actor transport, package publisher authentication, or user-data
+migration. The packaging candidate checks this exact command using the
+installed executable, alongside the original fail-closed Serve and uninstall.
+
+Before any product owner activation, retain and verify installed executable
+handles (including publisher provenance), replace the Desktop renderer's
+WS-only endpoint assumption with private owner IPC, and add a bounded
+multiplexed owner helper with exact call/receipt and lifecycle semantics.
+Separate the Harness transport and implement actual model streaming,
+revocation and restart before declaring any supported actor/provider capability.
