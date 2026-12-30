@@ -70,6 +70,12 @@ for binary in "$main" "$kernel"; do
   }
 done
 node "$script_dir/verify-packaged-parity.mjs" --platform darwin --arch "$arch" --resources "$resources"
+if [[ -n "${DUYA_CANDIDATE_SHA:-}" ]]; then
+  cmp "$resources/bin/kernel-candidate.json" "$script_dir/../dist-electron/bin/kernel-candidate.json"
+  built="$script_dir/../release/mac/DUYA.app"
+  if [[ "$arch" == arm64 ]]; then built="$script_dir/../release/mac-arm64/DUYA.app"; fi
+  diff -qr "$built" "$app"
+fi
 version=$(node -p 'require(process.argv[1]).version' "$script_dir/../package.json")
 node "$script_dir/../../../scripts/check-release-version.mjs" --phase artifact --component desktop   --platform darwin --arch "$arch" --version "$version" --artifact "$dmg" --resources "$resources"
 
@@ -80,7 +86,7 @@ if $notarized; then
 else
   echo 'Diagnostic build only: Developer ID and notarization are not asserted.'
 fi
-node "$script_dir/smoke-release-preflight.mjs" "$main"
+DUYA_SMOKE_SCRIPT="$script_dir/smoke-release-preflight.mjs" DUYA_SMOKE_BINARY="$main" node --input-type=module -e 'import { pathToFileURL } from "node:url"; process.argv[2] = process.env.DUYA_SMOKE_BINARY; await import(pathToFileURL(process.env.DUYA_SMOKE_SCRIPT).href); process.exit(0)'
 if $coding_recovery; then
   node "$script_dir/smoke-macos-coding.mjs" "$main" "$arch"
 fi
