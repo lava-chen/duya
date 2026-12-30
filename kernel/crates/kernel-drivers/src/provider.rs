@@ -3,9 +3,13 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+#[cfg(unix)]
 use std::io::ErrorKind;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
+#[cfg(unix)]
 use std::time::{Duration, Instant as StdInstant};
 
 #[cfg(unix)]
@@ -48,14 +52,18 @@ struct MountedProvider {
     descriptors: Vec<ResourceDescriptor>,
 }
 
+#[cfg(unix)]
 const UDS_POOL_MAX_IDLE_PER_PATH: usize = 4;
+#[cfg(unix)]
 const UDS_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 
+#[cfg(unix)]
 #[derive(Default)]
 struct UdsConnPool {
     idle: Mutex<HashMap<String, Vec<(UnixStream, StdInstant)>>>,
 }
 
+#[cfg(unix)]
 impl UdsConnPool {
     fn pop_healthy(&self, socket_path: &str) -> Option<UnixStream> {
         loop {
@@ -101,6 +109,7 @@ impl UdsConnPool {
 #[derive(Default)]
 pub struct ProviderRegistry {
     providers: RwLock<HashMap<String, MountedProvider>>,
+    #[cfg(unix)]
     uds_pool: UdsConnPool,
     pub model_services: ModelServiceRoutes,
 }
@@ -212,6 +221,7 @@ impl ProviderRegistry {
         let norm = normalize_prefix(prefix)?;
         let mut map = self.providers.write().await;
         let removed = map.remove(&norm);
+        #[cfg(unix)]
         if let Some(MountedProvider {
             endpoint: ProviderEndpoint::UnixSocket { path },
             ..
@@ -235,8 +245,12 @@ impl ProviderRegistry {
             .filter(|(_, p)| p.owner_connection_id.as_deref() == Some(connection_id))
             .map(|(k, _)| k.clone())
             .collect();
+        #[cfg(unix)]
         let mut removed_paths = Vec::new();
         for k in &to_remove {
+            #[cfg(not(unix))]
+            map.remove(k);
+            #[cfg(unix)]
             if let Some(MountedProvider {
                 endpoint: ProviderEndpoint::UnixSocket { path },
                 ..
@@ -245,6 +259,7 @@ impl ProviderRegistry {
                 removed_paths.push(path);
             }
         }
+        #[cfg(unix)]
         for path in removed_paths {
             let still_used = map.values().any(|p| {
                 matches!(&p.endpoint, ProviderEndpoint::UnixSocket { path: other } if other == &path)
