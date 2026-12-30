@@ -302,6 +302,7 @@ impl WindowsScopedOwnerControl for ScopedOwner{
         })
     }
     fn allows_actor(&self,op:&str,actor_id:&str)->bool{
+        if !self.host.windows_owner_generation_live(){return false;}
         let Some(actor)=self.record(actor_id) else{return false};
         if op!="channels.send"{return true;}
         if actor.status.is_terminal()||!self.admitted.lock().is_ok_and(|actors|actors.contains(actor_id)){return false;}

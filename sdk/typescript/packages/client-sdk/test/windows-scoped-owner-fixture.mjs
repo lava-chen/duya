@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
-import {mkdtemp,mkdir,copyFile,writeFile,appendFile,rm} from "node:fs/promises";
+import {mkdtemp,mkdir,copyFile,writeFile,readFile,appendFile,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {randomUUID} from "node:crypto";
 import {connectOwnedStdioPreflight} from "../index.mjs";
@@ -93,6 +93,25 @@ try{
   assert.equal((await list())[0].enabled,false);
   assert.equal((await client.call("actors.get",{actor_id})).actor.latest_cp_seq,1);
   await assert.rejects(client.call("windows.session.review",target),denied);
+  // Exact model resource and credential/endpoint snapshot are tied to
+  // one owner-generation confirmation token. Changing a private profile
+  // after Main review cannot silently authorize a different route.
+  const modelSource=join(root,"model-artifact");await mkdir(modelSource);
+  await copyFile(bundle,join(modelSource,"echo.mjs"));
+  await writeFile(join(modelSource,"duya-plugin.json"),JSON.stringify({schemaVersion:1,id:"example.model-review",version:"1.0.0",name:"Model Review",agent:{name:"Model Review",harnessName:"example-model-review",version:"1.0.0",trustTier:"in-process-trusted",entrypoint:{program:"node",args:["./echo.mjs"]},protocol:{id:"example.echo/v1"},requires:{models:["default"]}}}));
+  const m=(await install(await client.call("windows.harness.inspect",{directory:modelSource}))).installed;
+  await client.call("windows.models.configure",{protocol:"openai",base_url:"http://127.0.0.1:9/v1",model:"fixture-model-before",api_key:"fixture-only"});
+  const modelTarget={id:m.id,integrity:m.integrity,model_resource:"/models/default",actor_id:null};
+  await assert.rejects(client.call("windows.session.review",{...modelTarget,model_resource:"/models/*"}),denied);
+  const mreview=await client.call("windows.session.review",modelTarget);
+  assert.deepEqual(mreview.model,{resource:"/models/default",model:"fixture-model-before",protocol:"openai"});
+  const cfg=join(state,"models.json"),original=await readFile(cfg);const changed=JSON.parse(original);
+  changed.profiles[0].upstreamModel="fixture-model-after";await writeFile(cfg,JSON.stringify(changed));
+  await assert.rejects(client.call("windows.session.create",{token:mreview.token,request_id:randomUUID()}),denied);
+  await writeFile(cfg,original);
+  assert.equal((await client.call("actors.list",{})).actors.length,1);
+  const newReview=await client.call("windows.session.review",modelTarget);
+  assert.equal(newReview.model.model,"fixture-model-before");await client.call("windows.session.cancel",{token:newReview.token});
   await close();
   console.log("PASS: actual fixture-signed installed native owner → review/cancel/mutation checks → durable approved artifact → LPAC SDK → journal → restart and disabled receipt; unsupported authority denied.");
 }finally{

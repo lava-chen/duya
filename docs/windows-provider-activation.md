@@ -386,3 +386,24 @@ remote WebSocket. Product Serve and unsupported capability paths remain
 closed until independent installed activation, authority, and recovery
 checks pass. Disposable test-publisher signing is not official Authenticode
 trust and cannot be included in a public release.
+
+A scoped session review binds one owner-generation, single-use token to
+its exact Harness receipt, optional existing Actor and exact configured
+model snapshot (including private configuration digest without exposing
+credentials). Main confirms the model label/resource/protocol; the native
+owner revalidates the snapshot before granting `complete`. A changed or
+cancelled review cannot admit a session. Raw caller-supplied grants and
+unreviewed creation are denied. On owner loss, the generation cancellation
+precedes per-receipt launch gates; the sole scoped scheduler is joined and
+tracked native leases are reconciled before a clean exit receipt. The
+native launch boundary checks cancellation immediately before creating and
+resuming the suspended restricted process. Pending owner calls have no
+replay on EOF; a lost response is an unknown receipt, not an invitation to
+retry a mutation.
+
+Normal stage teardown removes only the four fixed generated files and the
+empty exact stage directory, after the last child releases its proof.
+No recursive deletion or unrecognized file removal is allowed. Forced
+termination/power loss may leave a private stage directory; crash-time
+cleanup and profile garbage collection are not yet guaranteed. These
+stages never contain model credentials.

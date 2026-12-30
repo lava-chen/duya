@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import {mkdtemp,rm} from "node:fs/promises";
 import path from "node:path";
 import {createServer} from "node:http";
+import {once} from "node:events";
+import {setTimeout as delay} from "node:timers/promises";
 import { _electron, expect } from "@playwright/test";
 import {finishReleaseSmoke} from "./release-smoke-teardown.mjs";
 assert.equal(process.platform,"win32");
@@ -38,6 +40,15 @@ async function open(){
 }
 async function close(){
   await finishReleaseSmoke({app,removeProfile:async()=>{}});app=undefined;window=undefined;
+}
+async function crashElectron(){
+  // Force-kill only this isolated installed Electron instance; leave the
+  // native owner to observe actual inherited pipe EOF and release its job.
+  const process=app.process();assert.equal(process.exitCode,null);
+  const exited=once(process,"exit");assert.equal(process.kill("SIGKILL"),true);
+  await Promise.race([exited,delay(10000).then(()=>{throw Error("fixture Electron did not exit");})]);
+  app=undefined;window=undefined;
+  await delay(1500);
 }
 async function setDialog(folder,response){
   // Simulate OS dialog user actions in the actual packaged Main. The UI
@@ -110,14 +121,20 @@ try{
   const echoCard=window.getByTestId("win-artifact-example.scoped-echo").locator("..");
   await echoCard.getByRole("button",{name:"Disable",exact:true}).click();
   await expect(window.getByTestId("win-artifact-example.scoped-echo")).toContainText("Disabled",{timeout:30000});
-  await close();await open();
+  await crashElectron();await open();
+  // A killed owner may still be releasing its exclusive state handle; retry
+  // only a bounded explicit refresh, never a second session or provider call.
+  await expect.poll(async()=>{
+    if(await window.getByTestId("win-artifact-example.scoped-echo").count())return true;
+    const refresh=window.getByRole("button",{name:"Refresh",exact:true});if(await refresh.isEnabled())await refresh.click();return false;
+  },{timeout:30000}).toBe(true);
   await expect(window.getByTestId("win-artifact-example.scoped-echo")).toContainText("Disabled");
   await window.getByTestId("win-session").filter({hasText:"scoped-echo"}).click();
   await expect(window.getByTestId("win-journal")).toContainText("echo 2: second independent turn");
   await window.getByTestId("win-artifact-example.scoped-echo").click();
   await expect(window.getByTestId("win-create")).toBeDisabled();
   assert.equal(requests,1,"reopen may not replay completed model effects");
-  console.log("PASS: actual installed scoped UI, native review cancel/approval, independent candidate SDK consumer, LPAC parked checkpoint/restart/resume, controlled direct model separate approval, disable and persisted history.");
+  console.log("PASS: actual installed scoped UI, native review cancel/approval, independent candidate SDK consumer, LPAC parked checkpoint/restart/resume, controlled direct model separate approval, disable, forced Electron exit and persisted history without replay.");
 }catch(error){failure=error;}
 try{await finishReleaseSmoke({app,removeProfile:()=>rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:100})});}
 catch(error){if(failure)failure=new AggregateError([failure,error]);else failure=error;}

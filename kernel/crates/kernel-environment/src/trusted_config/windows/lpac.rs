@@ -215,7 +215,7 @@ fn fixed_file(path:&Path,reader:&str,bytes:&[u8])->io::Result<()>{
 /// The host must obtain the signed Node digest and explicit user-approved
 /// entry digest. A fresh stage holds no API keys, model config, or lease.
 pub struct WindowsLpacStage {
-    root:WindowsInstallRoot,
+    root:Option<WindowsInstallRoot>,
     profile:Profile,
     ordinary:PathBuf,
     node_digest:[u8;32],
@@ -236,6 +236,8 @@ impl WindowsLpacStage {
         fresh_stage_directory(&canonical,&package)?;
         let root=WindowsInstallRoot::acquire(&ordinary)?;
         if root.path()!=canonical {return Err(denied("LPAC stage canonical identity mismatch"));}
+        // After exact directory proof, even a partial stage is cleaned by Drop.
+        let stage=Self{root:Some(root),profile,ordinary,node_digest,bundle_digest};
         copy_exact(node.file(),MAX_NODE,node_digest,fresh_stage_file(&canonical.join("node.exe"),&package)?)?;
         copy_exact(bundle.file(),MAX_BUNDLE,bundle_digest,fresh_stage_file(&canonical.join("harness.mjs"),&package)?)?;
         fixed_file(&canonical.join("bootstrap.mjs"),&package,BOOTSTRAP)?;
@@ -243,7 +245,7 @@ impl WindowsLpacStage {
         // host-generated bootstrap checks actual same-process AAP exclusion
         // before importing any user-approved JavaScript.
         fixed_file(&canonical.join("aap-control.txt"),"S-1-15-2-1",AAP_CONTROL)?;
-        Ok(Self {root,profile,ordinary,node_digest,bundle_digest})
+        Ok(stage)
     }
     pub fn path(&self)->&Path {&self.ordinary}
     pub fn bundle_digest(&self)->[u8;32] {self.bundle_digest}
@@ -252,15 +254,38 @@ impl WindowsLpacStage {
     /// owning actor generation may not mutate or replace them. Native
     /// launch admission is a separate step, never inferred from staging.
     fn retain(&self)->io::Result<(WindowsInstallFile<'_>,WindowsInstallFile<'_>,WindowsInstallFile<'_>,WindowsInstallFile<'_>)>{
-        let node=self.root.acquire_file(Path::new("node.exe"))?;
-        let bundle=self.root.acquire_file(Path::new("harness.mjs"))?;
-        let bootstrap=self.root.acquire_file(Path::new("bootstrap.mjs"))?;
-        let control=self.root.acquire_file(Path::new("aap-control.txt"))?;
+        let root=self.root.as_ref().ok_or_else(||denied("LPAC stage closed"))?;
+        let node=root.acquire_file(Path::new("node.exe"))?;
+        let bundle=root.acquire_file(Path::new("harness.mjs"))?;
+        let bootstrap=root.acquire_file(Path::new("bootstrap.mjs"))?;
+        let control=root.acquire_file(Path::new("aap-control.txt"))?;
         check_digest(node.file(),MAX_NODE,self.node_digest)?;
         check_digest(bundle.file(),MAX_BUNDLE,self.bundle_digest)?;
         check_digest(bootstrap.file(),4096,Sha256::digest(BOOTSTRAP).into())?;
         check_digest(control.file(),4096,Sha256::digest(AAP_CONTROL).into())?;
         Ok((node,bundle,bootstrap,control))
+    }
+}
+impl Drop for WindowsLpacStage {
+    fn drop(&mut self) {
+        // The stage's retained directory proof pins the exact generated
+        // root while we remove only these four fixed entries. Never recurse,
+        // enumerate/delete arbitrary content, follow a replacement directory,
+        // or remove a shared profile. Windows removes a final file symlink
+        // itself; LPAC cannot write the stage. Unknown extra entries leave a
+        // nonempty directory and must not be removed by this scoped cleanup.
+        let Some(root)=self.root.take() else{return};
+        let canonical=root.path().to_owned();
+        for file in ["node.exe","harness.mjs","bootstrap.mjs","aap-control.txt"] {
+            let _=std::fs::remove_file(canonical.join(file));
+        }
+        // Windows requires the directory's no-delete handles to close first.
+        // Only a single empty, generated child directory can be removed.
+        let parent=self.ordinary.parent().and_then(|p|WindowsInstallRoot::acquire(p).ok());
+        drop(root);
+        if parent.as_ref().is_some_and(|p|canonical.parent()==Some(p.path())){
+            let _=std::fs::remove_dir(canonical);
+        }
     }
 }
 fn check_digest(file:&File,max:u64,expected:[u8;32])->io::Result<()>{
@@ -303,6 +328,14 @@ mod tests {
         // Even a same-user post-stage change is rechecked before launch.
         std::fs::write(stage.path().join("harness.mjs"),b"changed").unwrap();
         assert!(stage.retain().is_err());
+        let path=stage.path().to_owned();
         drop(stage);
+        assert!(!path.exists(),"normal stage cleanup must remove the fixed generated files");
+        let extra=WindowsLpacStage::prepare(fixture.path(),&node,Sha256::digest(b"node fixture bytes").into(),&bundle,Sha256::digest(b"export const x=1").into()).unwrap();
+        let extra_path=extra.path().to_owned();
+        std::fs::write(extra_path.join("unrecognized.txt"),b"preserve").unwrap();
+        drop(extra);
+        assert_eq!(std::fs::read(extra_path.join("unrecognized.txt")).unwrap(),b"preserve");
+        assert!(!extra_path.join("node.exe").exists());
     }
 }

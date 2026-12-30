@@ -1195,13 +1195,14 @@ impl KernelHost {
                 },
                 WindowsActorLaunch::Lpac{stage,broker,approval}=>crate::server::run_windows_lpac_harness_preflight(host.clone(),stage,broker,actor_id.clone(),token,claim.epoch,stop,admission.model_resource,gate.clone(),approval).await,
             };
-            host.actor_processes.remove_if(&actor_id,|_,(epoch,_)|*epoch==claim.epoch);
             let aid=actor_id.clone();
             let _=host.run_db(move|s|s.handle_crash(HandleCrashParams{actor_id:aid,expected_epoch:claim.epoch,reason:"windows_native_generation_ended".into(),now_ms:Self::now_ms()})).await;
             host.publish_new_journal_events(&actor_id);
             if host.storage.get_actor(&actor_id).is_ok_and(|actor|actor.is_some_and(|actor|matches!(actor.status,ActorStatus::Terminated|ActorStatus::Failed))){
                 host.windows_admitted_actors.remove_if(&actor_id,|_,current|Arc::ptr_eq(&current.gate,&gate));
             }
+            // Publish and reconcile the exact lease before reporting the generation stopped.
+            host.actor_processes.remove_if(&actor_id,|_,(epoch,_)|*epoch==claim.epoch);
             if let Err(error)=result{warn!(%actor_id,%error,"Windows owned generation failed");}
         });
         })
