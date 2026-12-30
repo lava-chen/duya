@@ -55,6 +55,24 @@ jobs:
           test -s "$rpm"
           test "$(rpm -qp --qf '%{VERSION}' "$rpm")" = "$version"
           test "$(rpm -qp --qf '%{ARCH}' "$rpm")" = x86_64
+          # Fail closed if a packaging-tool change drops or rewrites the
+          # transaction-final migration or restores destructive scriptlets.
+          python3 - "$rpm" <<'PYTHON'
+          import pathlib, subprocess, sys
+          scripts = pathlib.Path("apps/desktop/resources/packaging")
+          for tag, filename in [
+              ("POSTIN", "rpm-after-install.sh"),
+              ("POSTUN", "rpm-after-remove.sh"),
+              ("POSTTRANS", "rpm-posttrans.sh"),
+          ]:
+              actual = subprocess.check_output(
+                  ["rpm", "-qp", "--qf", "%{" + tag + "}", sys.argv[1]]
+              ).rstrip(b"\n")
+              expected = (scripts / filename).read_bytes().rstrip(b"\n")
+              if actual != expected:
+                  raise SystemExit("RPM scriptlet mismatch: " + tag)
+          print("PASS: exact RPM postinstall, postuninstall and posttrans scriptlets")
+          PYTHON
           mkdir -p "$RUNNER_TEMP/rpm-root"
           rpm2cpio "$rpm" | (cd "$RUNNER_TEMP/rpm-root" && cpio -idm --quiet)
           mapfile -t asars < <(find "$RUNNER_TEMP/rpm-root" -type f -path '*/resources/app.asar')
