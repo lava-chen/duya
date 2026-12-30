@@ -54,6 +54,10 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --test windows_daemon_preflight
       - name: Check authenticated owner connection to actual host wire protocol
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-host --test windows_owner_ingress
+      - name: Verify exact model routes only through trusted native state lease
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-drivers --lib model_service_routes::tests
+      - name: Verify package PE/hash reader through checked fixed handles
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-local-ipc --lib windows_provider_package::tests
       - name: Reject wrong process and verify retained PID proof on native pipes
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-local-ipc --lib windows::tests
       - uses: actions/setup-node@v4

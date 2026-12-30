@@ -106,3 +106,11 @@ directory alive. The native source test uses copied real architecture PE
 fixtures solely for content and path checks; it verifies a changed worker
 and untrusted write ACL are refused. This is still not publisher
 authentication or a trusted launch approval.
+
+The native model-route reader now takes a `WindowsStateLease` rather than a
+path. It opens only the fixed `model-services.toml` child, checks its private
+canonical single-link handle, then parses the bounded data once. Only external
+routes with no command are admitted by this Windows loader; managed/auto-start
+commands and fallback routes are denied. The ordinary path-based Windows
+loader remains disabled. This does not read or mount account credentials,
+launch a process, contact an endpoint, or authorize model inference.

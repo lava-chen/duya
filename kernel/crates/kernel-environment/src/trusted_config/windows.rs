@@ -230,6 +230,16 @@ pub struct WindowsStateLease<'a> {
 }
 
 impl WindowsStateLease<'_> {
+    /// The configured model route file is a fixed child of the retained root.
+    /// Hold its verified private handle while reading, and never resolve a
+    /// path or executable from an untrusted route request.
+    pub fn open_model_services_config(&self) -> io::Result<File> {
+        let path = self.root.path.join("model-services.toml");
+        let file = open_regular_at(&path)?;
+        check_state_file(&file, &path)?;
+        Ok(file)
+    }
+
     /// Inspect all fixed existing database/sidecar files before SQLite opens
     /// them. Inspection denies concurrent writer/delete sharing; after the
     /// read handles close, the held root, private inherited ACL, and instance

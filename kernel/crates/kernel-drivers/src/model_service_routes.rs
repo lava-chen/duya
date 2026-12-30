@@ -12,9 +12,11 @@ use std::{
 #[cfg(unix)]
 use std::{
     fs::OpenOptions,
-    io::{ErrorKind, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
+
+#[cfg(any(unix, windows))]
+use std::io::{ErrorKind, Read};
 
 use duya_protocol::{KernelError, KernelErrorCode};
 use serde::{Deserialize, Serialize};
@@ -139,15 +141,7 @@ impl ModelServiceRoutes {
                 "{CONFIG_NAME} must be a regular file owned by the Kernel user and not group/world writable"
             ));
         }
-        const LIMIT: u64 = 128 * 1024;
-        let mut text = String::new();
-        file.take(LIMIT + 1)
-            .read_to_string(&mut text)
-            .map_err(|e| format!("cannot read {CONFIG_NAME}: {e}"))?;
-        if text.len() as u64 > LIMIT {
-            return Err(format!("{CONFIG_NAME} exceeds size limit"));
-        }
-        Self::parse(&text)
+        Self::read_verified(file, true)
     }
 
     #[cfg(not(unix))]
@@ -159,7 +153,42 @@ impl ModelServiceRoutes {
         ))
     }
 
+    /// Native Windows route admission requires a verified root plus active
+    /// exclusive instance lease, not an ordinary directory argument. Managed
+    /// process launches remain unavailable until package/execution policy and
+    /// child ownership are implemented. External routes are parsed only; no
+    /// provider is registered or network request sent by this method.
+    #[cfg(windows)]
+    pub fn load_verified_windows(
+        lease: &kernel_environment::trusted_config::WindowsStateLease<'_>,
+    ) -> Result<Self, String> {
+        let file = match lease.open_model_services_config() {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(format!("cannot open verified {CONFIG_NAME}: {error}")),
+        };
+        Self::read_verified(file, false)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn read_verified(file: std::fs::File, allow_managed: bool) -> Result<Self, String> {
+        const LIMIT: u64 = 128 * 1024;
+        let mut text = String::new();
+        file.take(LIMIT + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("cannot read {CONFIG_NAME}: {e}"))?;
+        if text.len() as u64 > LIMIT {
+            return Err(format!("{CONFIG_NAME} exceeds size limit"));
+        }
+        Self::parse_with_policy(&text, allow_managed)
+    }
+
+    #[cfg(test)]
     fn parse(text: &str) -> Result<Self, String> {
+        Self::parse_with_policy(text, true)
+    }
+
+    fn parse_with_policy(text: &str, allow_managed: bool) -> Result<Self, String> {
         let cfg: Config = toml::from_str(text).map_err(|e| {
             let span = e.span().map(|s| s.start).unwrap_or(0);
             format!("invalid {CONFIG_NAME} near byte {span}")
@@ -184,6 +213,9 @@ impl ModelServiceRoutes {
                 return Err(format!("{name}: invalid or missing profile IDs"));
             }
             let mode = config.service.mode;
+            if !allow_managed && (mode != ServiceMode::External || !config.service.command.is_empty()) {
+                return Err(format!("{name}: managed model commands are not admitted on Windows"));
+            }
             let service = Arc::new(
                 ModelService::new(config.service).map_err(|err| format!("{name}: {err}"))?,
             );
@@ -397,6 +429,46 @@ mod tests {
             .replace("strata", "duplicate")
             .replace("127.0.0.1", "localhost");
         assert!(ModelServiceRoutes::parse(&format!("{CONFIG}{duplicate_alias}")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verified_windows_route_load_rejects_untrusted_files_and_managed_commands() {
+        use kernel_environment::trusted_config::WindowsStateRoot;
+        let parent = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+        let path = parent.path().join("state");
+        {
+            let root = WindowsStateRoot::create_new(&path).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            assert!(ModelServiceRoutes::load_verified_windows(&lease).unwrap().status().is_empty());
+        }
+        let config = path.join(CONFIG_NAME);
+        std::fs::write(&config, CONFIG).unwrap();
+        {
+            let root = WindowsStateRoot::acquire(&path).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            let parsed = ModelServiceRoutes::load_verified_windows(&lease).unwrap();
+            let route = parsed.route("/models/strata").unwrap();
+            assert_eq!(route.endpoint(), "http://127.0.0.1:18876/v1");
+            assert!(parsed.route("/models/strata/other").is_none());
+        }
+        std::fs::write(&config, CONFIG.replace(r#"mode = "external""#, r#"mode = "managed""#)).unwrap();
+        {
+            let root = WindowsStateRoot::acquire(&path).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            assert!(ModelServiceRoutes::load_verified_windows(&lease).err().unwrap().contains("managed model commands"));
+        }
+        std::fs::write(&config, CONFIG).unwrap();
+        let acl = std::process::Command::new("icacls.exe").arg(&config)
+            .args(["/grant", "*S-1-1-0:(W)"]).output().unwrap();
+        assert!(acl.status.success(), "{acl:?}");
+        {
+            let root = WindowsStateRoot::acquire(&path).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            assert!(ModelServiceRoutes::load_verified_windows(&lease).err().unwrap().contains("unauthorized access rights"));
+        }
+        // Plain path loader remains fail-closed; only a verified lease can read it.
+        assert!(ModelServiceRoutes::load(&path).is_err());
     }
 
     #[cfg(unix)]
