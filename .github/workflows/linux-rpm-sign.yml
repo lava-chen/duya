@@ -1,0 +1,107 @@
+name: Linux RPM signing candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Approved successful Linux RPM candidate run ID
+        required: true
+        type: string
+      candidate_sha:
+        description: Approved full source commit SHA (ancestor of master)
+        required: true
+        type: string
+      candidate_artifact:
+        description: Approved exact GitHub artifact ID
+        required: true
+        type: string
+      candidate_digest:
+        description: 'Approved ZIP SHA256 (without sha256: prefix)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: linux-rpm-sign
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
+    timeout-minutes: 30
+    steps:
+      - name: Install trusted OS tooling
+        run: dnf -y install python3 gh rpm rpm-sign gnupg2 git tar gzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact CI input prior to signing approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate_run }}
+          SOURCE_SHA: ${{ inputs.candidate_sha }}
+          ARTIFACT_ID: ${{ inputs.candidate_artifact }}
+          ARCHIVE_DIGEST: ${{ inputs.candidate_digest }}
+        run: |
+          python3 scripts/linux-signing/sign.py preflight "$RUN_ID" "$SOURCE_SHA" "$ARTIFACT_ID" "$ARCHIVE_DIGEST" --out preflight
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-rpm-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: preflight/
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    needs: preflight
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    environment: linux-release-signing
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
+    timeout-minutes: 30
+    steps:
+      - name: Install trusted OS tooling
+        run: dnf -y install python3 gh rpm rpm-sign gnupg2 git tar gzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-rpm-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-input/
+      - name: Recheck original immutable artifact without key access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate_run }}
+          SOURCE_SHA: ${{ inputs.candidate_sha }}
+          ARTIFACT_ID: ${{ inputs.candidate_artifact }}
+          ARCHIVE_DIGEST: ${{ inputs.candidate_digest }}
+        run: |
+          python3 scripts/linux-signing/sign.py preflight "$RUN_ID" "$SOURCE_SHA" "$ARTIFACT_ID" "$ARCHIVE_DIGEST" --archive verified-input/candidate.zip --out rechecked
+      - name: Sign and verify copied RPM and SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate_run }}
+          SOURCE_SHA: ${{ inputs.candidate_sha }}
+          ARTIFACT_ID: ${{ inputs.candidate_artifact }}
+          ARCHIVE_DIGEST: ${{ inputs.candidate_digest }}
+          DUYA_RPM_SIGNING_SUBKEY_FPR: ${{ vars.DUYA_RPM_SIGNING_SUBKEY_FPR }}
+          DUYA_RPM_SIGNING_SUBKEY: ${{ secrets.DUYA_RPM_SIGNING_SUBKEY }}
+          DUYA_RPM_SIGNING_PASSPHRASE: ${{ secrets.DUYA_RPM_SIGNING_PASSPHRASE }}
+        run: |
+          python3 scripts/linux-signing/sign.py sign "$RUN_ID" "$SOURCE_SHA" "$ARTIFACT_ID" "$ARCHIVE_DIGEST" --archive rechecked/candidate.zip --out signed-rpm
+      - name: Store signed candidate and provenance (never publishes a release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-rpm-signed-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: signed-rpm/
+          if-no-files-found: error
+          retention-days: 14

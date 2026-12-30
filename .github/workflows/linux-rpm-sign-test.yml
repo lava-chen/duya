@@ -1,0 +1,22 @@
+name: Linux RPM signing fixture
+on:
+  pull_request:
+    paths:
+      - 'scripts/linux-signing/**'
+      - '.github/workflows/linux-rpm-sign*.yml'
+  push:
+    branches: ['fix/linux-rpm-protected-signing']
+permissions:
+  contents: read
+jobs:
+  disposable-package-signing:
+    runs-on: ubuntu-24.04
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
+    timeout-minutes: 15
+    steps:
+      - run: dnf -y install python3 rpm rpm-sign rpm-build gnupg2 git tar gzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 scripts/linux-signing/test_sign.py
