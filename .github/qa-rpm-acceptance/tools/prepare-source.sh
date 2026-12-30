@@ -4,7 +4,7 @@ umask 077
 base=$(cd "$(dirname "$0")/.." && pwd)
 [[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]]
 source=$1
-stage="$base/tools/source-$source"
+stage="$base/tools/source-$source-verified"
 [[ ! -e "$stage" ]] || { echo "Already prepared $stage"; exit 0; }
 work=$(mktemp -d "$base/.source.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -21,29 +21,27 @@ for name in files:
     out=root/name;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(data)
 PY
 mkdir -p "$work/node_modules/@playwright"
-# Local Fedora reuses only matching installed Playwright versions. Hosted CI fetches
-# exactly the three packages and authenticates the tarballs against the source lock.
-localdeps="${DUYA_ACCEPT_LOCAL_DEPS:-$HOME/Projects/duya/node_modules}"
-if [[ -d "$localdeps/@playwright/test" && -d "$localdeps/playwright" && -d "$localdeps/playwright-core" ]]; then
-python3 - "$work/package-lock.json" "$localdeps" <<'PY_LOCAL'
-import json,pathlib,sys
-lock=json.load(open(sys.argv[1]))['packages']; local=pathlib.Path(sys.argv[2])
-for name in ('@playwright/test','playwright','playwright-core'):
-    expected=lock[f'node_modules/{name}']['version']; actual=json.loads((local/name/'package.json').read_text())['version']
-    assert actual==expected,(name,actual,expected)
-PY_LOCAL
-cp -a "$localdeps/@playwright/test" "$work/node_modules/@playwright/"
-cp -a "$localdeps/playwright" "$localdeps/playwright-core" "$work/node_modules/"
-else
+# The committed lock records exact versions but no integrity hashes for these
+# packages. Pin the authoritative npm Registry's SHA512 metadata independently.
+# Values checked 2026-12-30 with npm view --registry=https://registry.npmjs.org
+# <package>@1.60.0 dist.integrity. Never resolve latest or trust an unpinned tarball.
 python3 - "$work" <<'PY_HOSTED'
 import base64,hashlib,json,pathlib,subprocess,sys,tarfile,tempfile,os
+from urllib.parse import quote
 work=pathlib.Path(sys.argv[1]); lock=json.load((work/'package-lock.json').open())['packages']
+pins={
+ '@playwright/test': 'sha512-O71yZIbAh/PxDMNGns37GHBIfrVkEVyn+AXyIa5dOTfb4/xNvRWV+Vv/NMbNCtODB/pO7vLlF2OTmMVLhmr7Ag==',
+ 'playwright': 'sha512-hheHdokM8cdqCb0lcE3s+zT4t4W+vvjpGxsZlDnikarzx8tSzMebh3UiFtgqwFwnTnjYQcsyMF8ei2mCO/tpeA==',
+ 'playwright-core': 'sha512-9bW6zvX/m0lEbgTKJ6YppOKx8H3VOPBMOCFh2irXFOT4BbHgrx5hPjwJYLT40Lu+4qtD36qKc/Hn56StUW57IA=='
+}
+provenance={}
 with tempfile.TemporaryDirectory() as temp_dir:
     temp=pathlib.Path(temp_dir)
-    for name in ('@playwright/test','playwright','playwright-core'):
-        entry=lock[f'node_modules/{name}']; version=entry['version']; integrity=entry['integrity']; algo,encoded=integrity.split('-',1)
-        assert algo=='sha512'
-        packed=json.loads(subprocess.run(['npm','pack','--ignore-scripts','--json','--pack-destination',str(temp),f'{name}@{version}'],check=True,capture_output=True).stdout)
+    for name,integrity in pins.items():
+        entry=lock[f'node_modules/{name}']; version=entry['version']
+        assert version=='1.60.0' and entry.get('integrity',integrity)==integrity
+        algo,encoded=integrity.split('-',1);assert algo=='sha512'
+        packed=json.loads(subprocess.run(['npm','pack','--registry=https://registry.npmjs.org','--ignore-scripts','--json','--pack-destination',str(temp),f'{name}@{version}'],check=True,capture_output=True).stdout)
         assert len(packed)==1 and packed[0]['name']==name and packed[0]['version']==version
         archive=temp/packed[0]['filename']; assert archive.parent==temp
         assert hashlib.file_digest(archive.open('rb'),algo).digest()==base64.b64decode(encoded)
@@ -61,8 +59,10 @@ with tempfile.TemporaryDirectory() as temp_dir:
                         while data:=incoming.read(1<<20):outgoing.write(data)
                     os.chmod(out,member.mode&0o755)
         assert json.loads((target/'package.json').read_text())['version']==version
+        provenance[name]={'version':version,'sha512SRI':integrity,'metadataURL':f'https://registry.npmjs.org/{quote(name,safe="")}/{version}','metadataCheckedDate':'2026-12-30','actualTarballDigestMatched':True}
+(work/'qa-playwright-integrity.json').write_text(json.dumps(provenance,indent=2)+'\n')
+print('PASS: source-lock versions and independently pinned official npm registry tarball SHA512 digests')
 PY_HOSTED
-fi
 chmod -R a+rX "$work"
 cp -r --preserve=mode,timestamps "$work" "$stage"
-echo "PASS: exact source commit and Git blobs prepared with source-locked Playwright dependencies: $(cat "$stage/source-tree.txt")"
+echo "PASS: exact source commit and Git blobs prepared with source-lock version and official npm SHA512-verified Playwright dependencies: $(cat "$stage/source-tree.txt")"

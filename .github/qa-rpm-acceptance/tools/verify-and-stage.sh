@@ -43,7 +43,7 @@ print('PASS: exact GitHub signed artifact ZIP, expected members, matching receip
 PY
 # Obtain independently pinned source key, commit object and smoke harness.
 "$base/tools/prepare-source.sh" "$source"
-prepared="$base/tools/source-$source"
+prepared="$base/tools/source-$source-verified"
 tree=$(cat "$prepared/source-tree.txt")
 [[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sourceTree"])' "$work/candidate/signing-receipt.json") == "$tree" ]]
 cp "$prepared/resources/keys/DUYA-RPM-GPG-KEY.asc" "$work/candidate/pinned-key.asc"
@@ -76,7 +76,7 @@ chmod -R a+rX "$work/candidate" "$work/smoke"
 cp -r --preserve=mode,timestamps "$work/candidate" "$base/input/new"
 cp -r --preserve=mode,timestamps "$work/smoke" "$base/input/smoke"
 cp "$work/validsig.txt" "$work/rpmverify.txt" "$base/results/"
-cp "$work/run.json" "$work/artifact.json" "$base/results/"
+cp "$work/run.json" "$work/artifact.json" "$prepared/qa-playwright-integrity.json" "$base/results/"
 printf '%s\n' "$source" > "$base/results/source-sha.txt"
 printf '%s\n' "$digest" > "$base/results/signed-archive-sha.txt"
 echo 'PASS: signed RPM and manifest independently verified against pinned source certificate, kernel receipt and exact GitHub artifact archive; staged read-only candidate.'
