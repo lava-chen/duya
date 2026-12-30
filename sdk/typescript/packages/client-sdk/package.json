@@ -19,6 +19,7 @@
   "types": "./index.d.ts",
   "files": [
     "index.mjs",
+    "owned-stdio.mjs",
     "index.d.ts",
     "observe.mjs",
     "tree.mjs",

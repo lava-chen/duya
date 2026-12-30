@@ -54,3 +54,13 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-host --test windows_owner_ingress
       - name: Reject wrong process and verify retained PID proof on native pipes
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-local-ipc --lib windows::tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+      - name: Check ordinary Node SDK over native owner helper without named pipe exposure
+        shell: pwsh
+        run: |
+          node -e 'if (process.arch !== "${{ matrix.arch }}") process.exit(1)'
+          $env:DUYA_NATIVE_OWNER_PREFLIGHT = Join-Path $PWD 'kernel/target/${{ matrix.triple }}/debug/duya-kerneld.exe'
+          node --test sdk/typescript/packages/client-sdk/test/owned-stdio.test.mjs
