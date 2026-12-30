@@ -944,20 +944,31 @@ mod tests {
     fn state_lease_rejects_hardlinks_redirected_sidecars_and_nonprivate_db() {
         let (_fixture, parent) = fixture_parent();
         let state = parent.join("state");
-        let root = WindowsStateRoot::acquire_or_create(&state).unwrap();
-        let lease = root.acquire_instance_lease().unwrap();
+        drop(WindowsStateRoot::acquire_or_create(&state).unwrap());
         let outside = parent.join("outside");
         std::fs::write(&outside, b"do not touch").unwrap();
         let db = state.join("kernel.db");
         std::fs::hard_link(&outside, &db).unwrap();
-        assert!(lease.checked_sqlite_path().is_err());
+        {
+            let root = WindowsStateRoot::acquire(&state).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            let err = lease.checked_sqlite_path().unwrap_err().to_string();
+            assert!(
+                err.contains("filesystem link") || err.contains("ordinary canonical"),
+                "{err}"
+            );
+        }
         std::fs::remove_file(&db).unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"do not touch");
 
         // A directory or junction under the sidecar name cannot be accepted.
         let sidecar = state.join("kernel.db-wal");
         std::fs::create_dir(&sidecar).unwrap();
-        assert!(lease.checked_sqlite_path().is_err());
+        {
+            let root = WindowsStateRoot::acquire(&state).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            assert!(lease.checked_sqlite_path().is_err());
+        }
         std::fs::remove_dir(&sidecar).unwrap();
 
         // The private root itself is not authority for an existing file whose
@@ -969,10 +980,20 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "{:?}", output);
-        let err = lease.checked_sqlite_path().unwrap_err().to_string();
-        assert!(err.contains("unauthorized access rights"), "{err}");
+        {
+            let root = WindowsStateRoot::acquire(&state).unwrap();
+            let lease = root.acquire_instance_lease().unwrap();
+            let err = lease.checked_sqlite_path().unwrap_err().to_string();
+            assert!(err.contains("unauthorized access rights"), "{err}");
+        }
         std::fs::remove_file(&db).unwrap();
-        assert!(lease.checked_sqlite_path().is_ok());
+        let root = WindowsStateRoot::acquire(&state).unwrap();
+        assert!(
+            root.acquire_instance_lease()
+                .unwrap()
+                .checked_sqlite_path()
+                .is_ok()
+        );
     }
 
     #[test]
