@@ -3,6 +3,20 @@ import { actorBudget, approveTrap, denyTrap } from "./observe.mjs";
 export { actorBudget, approveTrap, denyTrap, observeActor, readActorSnapshot } from "./observe.mjs";
 export { observeActorTree } from "./tree.mjs";
 
+/**
+ * Construct the browser-safe client over a host-provided transport. The host
+ * must establish peer identity and authorization; this factory grants none.
+ */
+export async function connectWireTransport(transport) {
+  if (!transport || typeof transport.connect !== "function" ||
+      typeof transport.send !== "function" || typeof transport.close !== "function") {
+    throw new Error("Invalid Kernel wire transport");
+  }
+  const client = new KernelClient(transport);
+  await client._connect();
+  return client;
+}
+
 /** Browser-safe WebSocket client for `duya-kerneld` (`--ws-listen`). */
 export async function connectWsClient(wsUrl, options = {}) {
   const transport = new WsTransport(wsUrl, options.token);

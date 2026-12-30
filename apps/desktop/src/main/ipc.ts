@@ -48,6 +48,40 @@ export function registerHostIpc(
       return run(...args);
     });
   };
+  // Same strict window/frame/origin check as the existing host API.
+  // No renderer-side open/start method exists; Main must first bind its
+  // verified native process generation. The current product gate never
+  // creates such a session for normal Windows startup.
+  let nativeOwnerFrame: Electron.WebFrameMain | undefined;
+  const nativeOwnerHandle = (channel: string, run: (owner: Electron.WebFrameMain, ...args: unknown[]) => unknown) => {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+      const win = current(), frame = event.senderFrame;
+      if (!win || event.sender !== win.webContents || !frame || frame !== win.webContents.mainFrame || frame.url !== rendererUrl) {
+        throw new Error("Native owner IPC is limited to the Duya main frame");
+      }
+      if (nativeOwnerFrame !== frame) {
+        if (nativeOwnerFrame) kernel.windowsOwner.ownerChanged(nativeOwnerFrame);
+        nativeOwnerFrame = frame;
+        const watched = event.sender;
+        const revoke = () => {
+          if (nativeOwnerFrame === frame) {
+            kernel.windowsOwner.ownerChanged(frame);
+            nativeOwnerFrame = undefined;
+          }
+          watched.removeListener("did-start-navigation", navigation);
+          watched.removeListener("destroyed", revoke);
+        };
+        const navigation = (_event: unknown, _url: string, inPlace: boolean, isMainFrame: boolean) => {
+          if (isMainFrame && !inPlace) revoke();
+        };
+        watched.on("did-start-navigation", navigation);
+        watched.once("destroyed", revoke);
+      }
+      return run(frame, ...args);
+    });
+  };
+  nativeOwnerHandle(ipc.ownerExchange, (owner, session, frame) => kernel.windowsOwner.exchange(owner, session, frame));
+  nativeOwnerHandle(ipc.ownerClose, (owner, session) => kernel.windowsOwner.close(owner, session));
   const ownedApps = installedAppIpc(openOwnedApp ?? (async id => {
     if (!kernel.localAppKernelEpoch()) return null;
     const issue = await harnesses.issueInstalledAppPolicy(id);

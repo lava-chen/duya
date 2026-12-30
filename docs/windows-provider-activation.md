@@ -73,3 +73,18 @@ WS-only endpoint assumption with private owner IPC, and add a bounded
 multiplexed owner helper with exact call/receipt and lifecycle semantics.
 Separate the Harness transport and implement actual model streaming,
 revocation and restart before declaring any supported actor/provider capability.
+
+The staged helper now supports multiple bounded sequential call/receipt frames
+on the same live process pair. Node's `connectOwnedStdioPreflight` holds an
+owned child's anonymous pipes, checks correlated receipts and closes on a
+mismatch; there is still no admitted streaming/push path.
+
+Desktop Main now has a staged owner IPC controller and renderer adapter. The
+controller binds an exact trusted Main-frame generation to the native SDK
+client only after the real health preflight checks; navigation, close and
+restart revoke that generation, including outstanding receipts. IPC carries
+a per-generation identifier and bounded calls, never a pipe name, WS token,
+or untrusted launch request. The current route answers only health and
+denies every other operation. The normal local Windows startup refuses before
+probing an ordinary Unix socket or binding WS, and the renderer likewise
+refuses to treat the health-only preflight as an activated product endpoint.

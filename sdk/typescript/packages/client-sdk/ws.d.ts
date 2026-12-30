@@ -4,6 +4,7 @@ import type {
   ActorStatus,
   BudgetSpec,
   UsageTotals,
+  WireFrame,
   CapabilityGrant,
   ClientForkActorRequest,
   ClientListActorEntriesReply,
@@ -294,3 +295,11 @@ export declare class KernelClient {
 }
 
 export declare function connectWsClient(wsUrl: string, options?: { token?: string }): Promise<KernelClient>;
+
+/** A host-established connection. This interface does not authorize the peer. */
+export interface KernelWireTransport {
+  connect(onFrame: (frame: WireFrame) => void, onClose: () => void): Promise<void>;
+  send(frame: WireFrame): Promise<void>;
+  close(): void;
+}
+export declare function connectWireTransport(transport: KernelWireTransport): Promise<KernelClient>;

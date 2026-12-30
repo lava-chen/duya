@@ -2,7 +2,12 @@ import { contextBridge, ipcRenderer } from "electron";
 import { ipc, type DuyaHostApi } from "../shared/ipc-contract";
 
 const api: DuyaHostApi = {
-  kernel: { getEndpoint: () => ipcRenderer.invoke(ipc.endpoint), restart: () => ipcRenderer.invoke(ipc.restart) },
+  kernel: {
+    getEndpoint: () => ipcRenderer.invoke(ipc.endpoint),
+    restart: () => ipcRenderer.invoke(ipc.restart),
+    ownerExchange: (session, frame) => ipcRenderer.invoke(ipc.ownerExchange, session, frame),
+    ownerClose: session => ipcRenderer.invoke(ipc.ownerClose, session),
+  },
   pluginService: (id, operation, payload) => ipcRenderer.invoke(ipc.pluginService, id, operation, payload),
   protectedSession: input => ipcRenderer.invoke(ipc.protectedSession, input),
   modelCatalog: {

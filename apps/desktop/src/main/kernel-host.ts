@@ -8,6 +8,7 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { KernelEndpoint } from "../shared/ipc-contract";
+import { createWindowsOwnerIpcController } from "./windows-owner-ipc";
 
 function probeSocket(path: string): Promise<"healthy" | "absent" | "uncertain"> {
   return new Promise(resolve => {
@@ -110,6 +111,9 @@ export type OwnedAppKernelControlProbe =
   | { readonly available: false; readonly reason: "NO_PRIVATE_PINNED_LAUNCH_PROTOCOL"; readonly kernelEpoch: string };
 
 export function createKernelHost(executable: string, appKernelProof?: AppKernelProofOptIn) {
+  // Main owns the native renderer session generation. Never create one in
+  // response to an arbitrary renderer invocation or a socket name.
+  const windowsOwner = createWindowsOwnerIpcController();
   let ownedAppProbe: LiveOwnedAppProbe | undefined;
   let appControl: ReturnType<typeof linuxOwnedAppControl> | undefined;
   const enablePrivate = process.platform === "linux" && appKernelProof?.privateLinuxAppControl === true &&
@@ -135,6 +139,11 @@ export function createKernelHost(executable: string, appKernelProof?: AppKernelP
   async function start(): Promise<KernelEndpoint> {
     const connected = external();
     if (connected) return connected;
+    // Preserve the explicit product gate; never probe a Unix socket or
+    // silently launch a localhost WS daemon on native Windows.
+    if (process.platform === "win32") {
+      throw new Error("Windows local Kernel is not activated; native owner preflight only");
+    }
     if (pending) return pending;
 
     const socket = process.env.DUYA_KERNEL_SOCKET?.trim() || join(root, "kernel.sock");
@@ -210,6 +219,7 @@ export function createKernelHost(executable: string, appKernelProof?: AppKernelP
   }
 
   function stop(): Promise<void> {
+    windowsOwner.revoke();
     ownedAppProbe = undefined;
     appControl?.close();
     appControl = undefined;
@@ -278,6 +288,7 @@ export function createKernelHost(executable: string, appKernelProof?: AppKernelP
 
   return {
     getEndpoint,
+    windowsOwner,
     verifiedAppLauncher: enablePrivate ? ownedLinuxAppLauncher(getOwnedAppChannel) : undefined,
     localAppKernelEpoch() { return getOwnedAppChannel()?.getEpoch(); },
     async sendOwnedAppActor(actorId: string, command: string, data: JsonValue) {

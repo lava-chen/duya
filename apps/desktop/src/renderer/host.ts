@@ -1,7 +1,8 @@
 import type { ConnectHost } from "@duya/client/host";
 import type { HostBridge } from "@duya/ui";
 import { connectWsClient } from "@duya-ai/client-sdk/ws";
-import type { DuyaHostApi, KernelEndpoint } from "../shared/ipc-contract";
+import type { DuyaHostApi, DesktopKernelEndpoint } from "../shared/ipc-contract";
+import { connectOwnerIpcClient } from "./owner-ipc-client";
 
 declare global { interface Window { duyaHost?: DuyaHostApi } }
 function osHost(): DuyaHostApi {
@@ -10,14 +11,15 @@ function osHost(): DuyaHostApi {
 }
 
 export function canCreateDesktopLocalSessions(
-  endpoint: KernelEndpoint, meta: { isDev: boolean; localHarnessDev: boolean }, requestedExternal: boolean,
+  endpoint: DesktopKernelEndpoint, meta: { isDev: boolean; localHarnessDev: boolean }, requestedExternal: boolean,
 ): boolean {
+  if ("transport" in endpoint) return false;
   if (requestedExternal || endpoint.mode !== "embedded" || endpoint.localConnectorHost !== true) return false;
   return meta.isDev ? meta.localHarnessDev === true : endpoint.packagedLocalHarnessReady === true;
 }
 
 export const connect: ConnectHost = async ({ restart, external }) => {
-    let endpoint: KernelEndpoint;
+    let endpoint: DesktopKernelEndpoint;
     if (external) {
       const url = new URL(external.address);
       const local = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
@@ -28,6 +30,16 @@ export const connect: ConnectHost = async ({ restart, external }) => {
       endpoint = { wsUrl: url.href, token: external.token, mode: "external" };
     } else {
       endpoint = await (restart ? osHost().kernel.restart() : osHost().kernel.getEndpoint());
+    }
+    if ("transport" in endpoint) {
+      const owner = await connectOwnerIpcClient(osHost().kernel, endpoint);
+      try {
+        await owner.health();
+        // Do not create a product UI session on a health-only native
+        // preflight. Product transport/actor/provider activation must be
+        // admitted before this branch returns a live session.
+        throw new Error("Windows local Kernel is not activated; native owner preflight only");
+      } finally { owner.close(); }
     }
     const kernel = await connectWsClient(endpoint.wsUrl, { token: endpoint.token });
     try {

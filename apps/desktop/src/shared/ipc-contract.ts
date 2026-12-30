@@ -1,3 +1,4 @@
+import type { WireFrame } from "@duya-ai/protocol";
 import type { ModelCatalogPort } from "@duya-ai/client-sdk/models";
 import type { CreateSessionInput, SessionPort } from "@duya/plugin/session";
 import type { InstalledAppPort, RemoteMcpPort } from "@duya/client/host";
@@ -9,6 +10,15 @@ export type KernelEndpoint = {
   /** Main emits this only after its authenticated owned Kernel accepted a packaged Harness. */
   packagedLocalHarnessReady?: true;
 };
+/** No pipe names, local WS addresses, or credentials cross this boundary.
+ * Main cannot emit this as a product endpoint until native admission passes. */
+export type NativeOwnerEndpoint = {
+  transport: "owner-ipc";
+  mode: "embedded";
+  ownerSession: string;
+};
+export type DesktopKernelEndpoint = KernelEndpoint | NativeOwnerEndpoint;
+
 export type DesktopMenuAction = HostMenuAction;
 export type Theme = "system" | "light" | "dark";
 
@@ -52,8 +62,10 @@ export interface LocalHarnessPort {
 
 export interface DuyaHostApi {
   kernel: {
-    getEndpoint(): Promise<KernelEndpoint>;
-    restart(): Promise<KernelEndpoint>;
+    getEndpoint(): Promise<DesktopKernelEndpoint>;
+    restart(): Promise<DesktopKernelEndpoint>;
+    ownerExchange?(session: string, frame: WireFrame): Promise<WireFrame>;
+    ownerClose?(session: string): Promise<void>;
   };
   pluginService(id: string, operation: string, payload?: unknown): Promise<unknown>;
   protectedSession(input: CreateSessionInput): Promise<Awaited<ReturnType<SessionPort["createSession"]>> | null>;
@@ -94,6 +106,7 @@ export const ipc = {
   installedAppOpen: "installed-app:open", installedAppOp: "installed-app:op",
   harnessList: "harnesses:list", harnessInstall: "harnesses:installWithDialog", harnessMutate: "harnesses:mutate",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
+  ownerExchange: "kernel:ownerExchange", ownerClose: "kernel:ownerClose",
   modelCatalog: "models:catalog", modelCapabilities: "models:capabilities", modelEnabled: "models:enabled", modelActivate: "models:activate",
   marketplaceSkillMounts: "marketplace:skillMounts",
   harnessesInspect: "harnesses:inspect", harnessesInstall: "harnesses:install",
