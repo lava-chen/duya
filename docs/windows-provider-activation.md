@@ -88,3 +88,12 @@ or untrusted launch request. The current route answers only health and
 denies every other operation. The normal local Windows startup refuses before
 probing an ordinary Unix socket or binding WS, and the renderer likewise
 refuses to treat the health-only preflight as an activated product endpoint.
+
+The separate retained-installation primitive (`WindowsInstallRoot` and
+`WindowsInstallFile`) applies the same fixed-volume/ancestor identity check
+and a read/execute-only policy for untrusted principals. It retains every
+verified nested directory and regular single-link artifact handle. Its
+native tests attempt path/write/hardlink substitution and run an actual
+native fixture image from the checked volume-GUID path while the directory
+and file handles remain held. This primitive is not itself a verified
+publisher or manifest, and it is not yet connected to provider activation.

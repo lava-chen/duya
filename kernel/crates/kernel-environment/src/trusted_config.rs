@@ -6,7 +6,7 @@ use std::{fs::File, io, path::Path};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{WindowsStateLease, WindowsStateRoot};
+pub use windows::{WindowsInstallFile, WindowsInstallRoot, WindowsStateLease, WindowsStateRoot};
 
 /// Open an ordinary configuration file that only the host principal (and
 /// its OS administrators) can modify. The caller must supply a trusted parent

@@ -122,6 +122,14 @@ impl WindowsStateRoot {
     }
 
     fn open(path: &Path, provision: ProvisionMode) -> io::Result<Self> {
+        Self::open_with_policy(path, provision, AclPolicy::StateDirectory)
+    }
+
+    fn open_with_policy(
+        path: &Path,
+        provision: ProvisionMode,
+        leaf_policy: AclPolicy,
+    ) -> io::Result<Self> {
         let (drive, names) = state_components(path)?;
         let volume = PathBuf::from(format!("{}:\\", char::from(drive)));
         let root = open_directory(&volume, AclPolicy::Ancestor)?;
@@ -142,7 +150,7 @@ impl WindowsStateRoot {
             canonical.push(name);
             let leaf = i + 1 == names.len();
             let policy = if leaf {
-                AclPolicy::StateDirectory
+                leaf_policy
             } else {
                 AclPolicy::Ancestor
             };
@@ -248,6 +256,80 @@ impl WindowsStateLease<'_> {
 }
 
 fn check_state_file(file: &File, expected: &Path) -> io::Result<()> {
+    check_regular_identity(file, expected, AclPolicy::StateFile)
+}
+
+/// An existing installation root checked by opened handles. Read/execute
+/// rights to untrusted principals are acceptable; mutation rights are not.
+/// This proves only filesystem ownership and identity, not publisher signing.
+pub struct WindowsInstallRoot {
+    retained: WindowsStateRoot,
+}
+
+impl WindowsInstallRoot {
+    pub fn acquire(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            retained: WindowsStateRoot::open_with_policy(
+                path,
+                ProvisionMode::Existing,
+                AclPolicy::InstallDirectory,
+            )?,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        self.retained.path()
+    }
+
+    /// Check every directory below the retained install root, then open and
+    /// retain a regular local file with exactly one hard link. Hold the returned
+    /// object through hashing and native launch; never reopen via a second path.
+    pub fn acquire_file(&self, relative: &Path) -> io::Result<WindowsInstallFile<'_>> {
+        let names = normal_components(relative.components())?;
+        if names.is_empty() {
+            return Err(denied("missing installed artifact"));
+        }
+        let mut canonical = self.path().to_path_buf();
+        let mut chain = Vec::new();
+        for name in &names[..names.len() - 1] {
+            canonical.push(name);
+            let dir = open_directory(&canonical, AclPolicy::InstallDirectory)?;
+            if final_volume_path(&dir)? != canonical {
+                return Err(denied("installed directory is not its canonical path"));
+            }
+            chain.push(dir);
+        }
+        canonical.push(names.last().unwrap());
+        let file = open_regular_at(&canonical)?;
+        check_regular_identity(&file, &canonical, AclPolicy::InstallFile)?;
+        Ok(WindowsInstallFile {
+            _root: self,
+            _chain: chain,
+            path: canonical,
+            file,
+        })
+    }
+}
+
+/// A file identity capability. Opened file and directory handles exclude
+/// concurrent writes/replacement; the borrowed root cannot outlive this file.
+pub struct WindowsInstallFile<'a> {
+    _root: &'a WindowsInstallRoot,
+    _chain: Vec<File>,
+    path: PathBuf,
+    file: File,
+}
+
+impl WindowsInstallFile<'_> {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+}
+
+fn check_regular_identity(file: &File, expected: &Path, policy: AclPolicy) -> io::Result<()> {
     let stat = file.metadata()?;
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
         || !stat.is_file()
@@ -264,7 +346,7 @@ fn check_state_file(file: &File, expected: &Path) -> io::Result<()> {
     if info.nNumberOfLinks != 1 {
         return Err(denied("state file must have exactly one filesystem link"));
     }
-    check_descriptor(file, AclPolicy::StateFile)
+    check_descriptor(file, policy)
 }
 
 fn private_descriptor(directory: bool) -> io::Result<SecurityDescriptor> {
@@ -356,6 +438,14 @@ fn state_components(path: &Path) -> io::Result<(u8, Vec<std::ffi::OsString>)> {
     if unsafe { GetDriveTypeW(drive_root.as_ptr()) } != FIXED_DRIVE {
         return Err(denied("state root must be on a local fixed drive"));
     }
+    let names = normal_components(components)?;
+    if names.is_empty() {
+        return Err(denied("a filesystem volume is not an application state root"));
+    }
+    Ok((drive, names))
+}
+
+fn normal_components(components: std::path::Components<'_>) -> io::Result<Vec<std::ffi::OsString>> {
     let mut names = Vec::new();
     for component in components {
         let Component::Normal(name) = component else {
@@ -382,12 +472,7 @@ fn state_components(path: &Path) -> io::Result<(u8, Vec<std::ffi::OsString>)> {
         }
         names.push(name.to_owned());
     }
-    if names.is_empty() {
-        return Err(denied(
-            "a filesystem volume is not an application state root",
-        ));
-    }
-    Ok((drive, names))
+    Ok(names)
 }
 
 fn open_directory(path: &Path, policy: AclPolicy) -> io::Result<File> {
@@ -633,6 +718,8 @@ enum AclPolicy {
     Private,
     StateDirectory,
     StateFile,
+    InstallDirectory,
+    InstallFile,
     Ancestor,
 }
 
@@ -641,6 +728,7 @@ impl AclPolicy {
         match self {
             Self::Config => allow_mask(false, mask),
             Self::Private | Self::StateDirectory | Self::StateFile => mask == 0,
+            Self::InstallDirectory | Self::InstallFile => mask & !READ_ONLY_RIGHTS == 0,
             // Directory creation rights on the system volume do not confer
             // authority over existing children. For a retained ancestor
             // handle, we additionally deny write/delete sharing, so an
@@ -654,7 +742,8 @@ impl AclPolicy {
 // The verified Windows system volume is commonly owned by the Windows
 // Modules Installer service (TrustedInstaller), a system-administrator
 // principal. Match only the literal service SID, never a localized name
-// or arbitrary service account, and only in ancestor mode.
+// or arbitrary service account. It is accepted only for system ancestors
+// and installed package objects, not private user state.
 fn is_trusted_installer(sid: PSID) -> bool {
     sid_text(sid)
         .is_ok_and(|s| s == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
@@ -694,10 +783,10 @@ fn check_descriptor(file: &File, policy: AclPolicy) -> io::Result<()> {
         || unsafe { IsValidSid(owner) } == 0
         || unsafe {
             EqualSid(user, owner) == 0
-                && !(matches!(policy, AclPolicy::Ancestor | AclPolicy::StateFile)
+                && !(matches!(policy, AclPolicy::Ancestor | AclPolicy::StateFile | AclPolicy::InstallDirectory | AclPolicy::InstallFile)
                     && (IsWellKnownSid(owner, WinLocalSystemSid) != 0
                         || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0))
-                && !(matches!(policy, AclPolicy::Ancestor) && is_trusted_installer(owner))
+                && !(matches!(policy, AclPolicy::Ancestor | AclPolicy::InstallDirectory | AclPolicy::InstallFile) && is_trusted_installer(owner))
         }
     {
         return Err(denied("host path is not owned by an approved principal"));
@@ -721,7 +810,7 @@ fn check_descriptor(file: &File, policy: AclPolicy) -> io::Result<()> {
         // children created later by SQLite or other host code. A nominally
         // private directory with a permissive inherit-only ACE is not safe.
         let inherit_only = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0;
-        if (inherit_only && !matches!(policy, AclPolicy::StateDirectory))
+        if (inherit_only && !matches!(policy, AclPolicy::StateDirectory | AclPolicy::InstallDirectory))
             || header.AceType == DENY_ACE
         {
             continue;
@@ -751,7 +840,7 @@ fn check_descriptor(file: &File, policy: AclPolicy) -> io::Result<()> {
             EqualSid(user, sid) != 0
                 || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
-                || (matches!(policy, AclPolicy::Ancestor) && is_trusted_installer(sid))
+                || (matches!(policy, AclPolicy::Ancestor | AclPolicy::InstallDirectory | AclPolicy::InstallFile) && is_trusted_installer(sid))
         };
         if !trusted && !policy.allows_untrusted(mask) {
             return Err(denied("host path grants unauthorized access rights"));
@@ -1020,6 +1109,79 @@ mod tests {
                 .checked_sqlite_path()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn install_root_retains_package_files_and_rejects_unsafe_children() {
+        use std::io::Read;
+
+        let (_fixture, parent) = fixture_parent();
+        let install = parent.join("installed");
+        make_directory(&install, "(A;OICI;GRGX;;;WD)");
+        let bin = install.join("resources");
+        std::fs::create_dir(&bin).unwrap();
+        let artifact = bin.join("payload.bin");
+        std::fs::write(&artifact, b"approved bytes").unwrap();
+
+        let linked = bin.join("linked.bin");
+        let outside = parent.join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::fs::hard_link(&outside, &linked).unwrap();
+        let mutable = bin.join("mutable.bin");
+        std::fs::write(&mutable, b"untrusted write").unwrap();
+        let output = std::process::Command::new("icacls.exe")
+            .arg(&mutable)
+            .args(["/grant", "*S-1-1-0:(W)"])
+            .output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+
+        let root = WindowsInstallRoot::acquire(&install).unwrap();
+        let file = root.acquire_file(Path::new("resources/payload.bin")).unwrap();
+        let mut bytes = Vec::new();
+        let mut opened = file.file();
+        opened.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"approved bytes");
+        assert!(OpenOptions::new().write(true).open(&artifact).is_err());
+        assert!(std::fs::rename(&artifact, bin.join("replaced.bin")).is_err());
+        assert!(std::fs::rename(&bin, install.join("other")).is_err());
+        let err = root.acquire_file(Path::new("resources/linked.bin")).err().unwrap().to_string();
+        assert!(err.contains("filesystem link") || err.contains("ordinary canonical"), "{err}");
+        let err = root.acquire_file(Path::new("resources/mutable.bin")).err().unwrap().to_string();
+        assert!(err.contains("unauthorized access rights"), "{err}");
+        for bad in [r"..\outside", r"C:\payload", r"resources\payload.bin:alt", r"resources\payload.bin."] {
+            assert!(root.acquire_file(Path::new(bad)).is_err(), "{bad}");
+        }
+        drop(file);
+        drop(root);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+        std::fs::rename(&artifact, bin.join("replaced.bin")).unwrap();
+    }
+
+    #[test]
+    fn install_child_launch_fixture() {
+        if std::env::var_os("DUYA_NATIVE_PINNED_LAUNCH_FIXTURE").is_some() {
+            println!("retained Windows image launched");
+        }
+    }
+
+    #[test]
+    fn launches_native_image_via_retained_volume_identity() {
+        let (_fixture, parent) = fixture_parent();
+        let install = parent.join("native installed");
+        make_directory(&install, "(A;OICI;GRGX;;;WD)");
+        let executable = install.join("fixture.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        let root = WindowsInstallRoot::acquire(&install).unwrap();
+        let image = root.acquire_file(Path::new("fixture.exe")).unwrap();
+        // The actual command uses the GUID-backed checked path, no second
+        // drive-letter resolution, while all verified handles remain held.
+        let output = std::process::Command::new(image.path())
+            .args(["--exact", "trusted_config::windows::tests::install_child_launch_fixture", "--nocapture"])
+            .env("DUYA_NATIVE_PINNED_LAUNCH_FIXTURE", "1")
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("retained Windows image launched"));
+        assert!(std::fs::rename(&executable, install.join("replaced.exe")).is_err());
     }
 
     #[test]
