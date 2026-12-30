@@ -9,6 +9,8 @@ mod windows;
 pub use windows::{WindowsInstallFile, WindowsInstallRoot, WindowsStateLease, WindowsStateRoot};
 #[cfg(windows)]
 pub use windows::lpac::{PrivateConsoleProof, WindowsLpacChild, WindowsLpacStage};
+#[cfg(windows)]
+pub use windows::harness_store::{WindowsApprovedHarness, WindowsHarnessPreview, WindowsHarnessStore};
 
 /// Open an ordinary configuration file that only the host principal (and
 /// its OS administrators) can modify. The caller must supply a trusted parent

@@ -1,4 +1,5 @@
 pub mod lpac;
+pub mod harness_store;
 
 use std::{
     ffi::c_void,

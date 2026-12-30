@@ -54,6 +54,8 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::tests
       - name: Check exact LPAC registryRead profile and immutable digest-verified stage
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::lpac::tests
+      - name: Verify native persistent Windows Harness approval receipt and exact artifact revalidation
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::harness_store::tests
 
       - name: Check instance lease exclusion and released lease
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --bin duya-kerneld instance_lock
