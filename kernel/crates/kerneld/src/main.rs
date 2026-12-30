@@ -88,6 +88,19 @@ enum Command {
         #[arg(long)]
         data_dir: PathBuf,
     },
+    /// Native test-only owner/scheduler fixture; never built into release.
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    #[command(hide = true)]
+    WindowsOwnerActorFixture {
+        #[arg(long)]
+        data_dir: PathBuf,
+    },
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    #[command(hide = true)]
+    WindowsOwnerActorFixtureChild {
+        #[arg(long)]
+        data_dir: PathBuf,
+    },
     /// Execute one environment request over standard I/O.
     EnvironmentWorker,
     #[cfg(target_os = "linux")]
@@ -202,6 +215,20 @@ async fn main() {
         Command::WindowsOwnerStdioPreflightChild { data_dir } => {
             if let Err(error) = windows_owner_stdio::run_child(&data_dir).await {
                 eprintln!("Windows owner host child failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+        Command::WindowsOwnerActorFixture { data_dir } => {
+            if let Err(error) = windows_owner_stdio::run_actor_fixture_parent(&data_dir).await {
+                eprintln!("Windows owner actor fixture failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+        Command::WindowsOwnerActorFixtureChild { data_dir } => {
+            if let Err(error) = windows_owner_stdio::run_actor_fixture_child(&data_dir).await {
+                eprintln!("Windows owner actor fixture child failed: {error}");
                 std::process::exit(1);
             }
         }

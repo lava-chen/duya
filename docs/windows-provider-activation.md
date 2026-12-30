@@ -276,3 +276,16 @@ or network/device fallback is permitted. Windows documentation notes that a
 non-LocalSystem caller cannot define a local DOS name already existing in
 the global namespace ([Microsoft naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/defining-an-ms-dos-device-name)).
 Unfamiliar or long ordinary paths fail closed.
+
+### Owner-to-scheduler fixture
+
+The `windows-runtime-fixture` feature additionally exposes a hidden native
+owner actor fixture only for diagnostics. Its exact single Echo actor is
+created by trusted embedding code, never by a wire-supplied command. Owner
+operations are scoped to that actor's exact journal, exact status, and one
+idempotent fixed fixture message; no descendant/ephemeral subscription,
+unrelated actor, provider registration, or arbitrary actor creation is
+admitted. The ordinary native owner endpoint and normal Windows Serve
+continue to reject actor authority. The actual Client SDK verifies a
+correlated journal receipt from the real scheduler and Harness SDK before
+claiming an end-to-end fixture pass.

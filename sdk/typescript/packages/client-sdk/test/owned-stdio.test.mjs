@@ -84,3 +84,41 @@ test("owned stdio routes correlated exact watch pushes and fails closed on late 
   assert.deepEqual(events,[1]);
   await assert.rejects(client.health(),/closed/);
 });
+
+
+const actorFixture=process.env.DUYA_NATIVE_OWNER_ACTOR_FIXTURE;
+test("Windows actual owner SDK delivers one scheduled Echo and correlated journal event", {skip:process.platform!=="win32"||!actorFixture,timeout:45000}, async t=>{
+  const parent=await mkdtemp(join(process.env.LOCALAPPDATA,"duya-sdk-actor-"));
+  const state=join(parent,"private state");
+  const child=spawn(actorFixture,["windows-owner-actor-fixture","--data-dir",state],{stdio:["pipe","pipe","pipe"],windowsHide:true});
+  let stderr="";
+  child.stderr.on("data", chunk=>{stderr=(stderr+chunk).slice(-4000);});
+  const finished=once(child,"exit");
+  t.after(async()=>{if(child.exitCode===null)child.kill();await finished;await rm(parent,{recursive:true,force:true});});
+  const client=await connectOwnedStdioPreflight(child);
+  const actor_id="windows-owner-fixture-echo";
+  assert.deepEqual((await client.health()).capabilities,[]);
+  await assert.rejects(client.call("actors.get",{actor_id:"other"}), e=>e.code==="CAPABILITY_DENIED");
+  await assert.rejects(client.call("journal.watch",{actor_id,from_seq:0,include_children:true}),e=>e.code==="CAPABILITY_DENIED");
+  await assert.rejects(client.call("actors.spawn",{}),e=>e.code==="CAPABILITY_DENIED");
+  await assert.rejects(client.call("channels.send",{actor_id,priority:"normal",idempotency_key:"other",payload:{question:"fixture request"}}),e=>e.code==="CAPABILITY_DENIED");
+  const events=[];
+  let resolveEcho;
+  const echo=new Promise(resolve=>{resolveEcho=resolve;});
+  const watch=await client.journal.watch({actor_id,from_seq:0},{onEvent:event=>{
+    assert.equal(event.actor_id,actor_id);
+    events.push(event);
+    if(event.event_type==="fixture.echo")resolveEcho(event);
+  }});
+  await client.call("channels.send",{actor_id,priority:"normal",idempotency_key:"fixture-start",payload:{question:"fixture request"}});
+  let timer;
+  const event=await Promise.race([echo,new Promise((_,reject)=>timer=setTimeout(()=>reject(new Error("Echo event timeout: "+stderr)),20000))]).finally(()=>clearTimeout(timer));
+  assert.equal(event.payload.answer,"echo: fixture request");
+  const actor=(await client.call("actors.get",{actor_id})).actor;
+  assert.equal(actor.status,"TERMINATED");
+  assert.equal(actor.latest_cp_seq,1);
+  assert.equal(events.filter(e=>e.event_type==="fixture.echo").length,1);
+  await watch.unwatch();
+  client.close();
+  assert.equal((await finished)[0],0,stderr);
+});

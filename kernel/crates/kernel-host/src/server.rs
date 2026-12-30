@@ -521,6 +521,8 @@ enum LocalIngress {
     Harness,
     #[cfg(windows)]
     VerifiedWindowsOwner,
+    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    VerifiedWindowsFixtureOwner,
     #[cfg(windows)]
     VerifiedWindowsHarness,
 }
@@ -540,6 +542,8 @@ impl LocalIngress {
         match self {
             #[cfg(windows)]
             Self::VerifiedWindowsOwner => false,
+            #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+            Self::VerifiedWindowsFixtureOwner => false,
             _ => true,
         }
     }
@@ -604,6 +608,26 @@ pub async fn run_verified_windows_owner_stream(
     authenticated: kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
     shutdown: CancellationToken,
 ) {
+    run_verified_windows_owner_with_ingress(host, authenticated, shutdown, LocalIngress::VerifiedWindowsOwner).await;
+}
+
+/// A test-only owner role for one host-admitted Echo actor, never exposed by Serve.
+#[cfg(all(windows, feature = "windows-runtime-fixture"))]
+pub async fn run_verified_windows_fixture_owner_stream(
+    host: Arc<KernelHost>,
+    authenticated: kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
+    shutdown: CancellationToken,
+) {
+    run_verified_windows_owner_with_ingress(host, authenticated, shutdown, LocalIngress::VerifiedWindowsFixtureOwner).await;
+}
+
+#[cfg(windows)]
+async fn run_verified_windows_owner_with_ingress(
+    host: Arc<KernelHost>,
+    authenticated: kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
+    shutdown: CancellationToken,
+    ingress: LocalIngress,
+) {
     let (stream, owner_loss) = authenticated.into_connection();
     let connection_shutdown = shutdown.child_token();
     let monitor_shutdown = connection_shutdown.clone();
@@ -617,7 +641,7 @@ pub async fn run_verified_windows_owner_stream(
         host,
         stream,
         connection_shutdown.clone(),
-        LocalIngress::VerifiedWindowsOwner,
+        ingress,
         None,
         None,
     )
@@ -870,6 +894,43 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
                         "Windows owner transport is limited to host health during activation",
                     ),
                 );
+            }
+            continue;
+        }
+
+        #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+        if matches!(ingress, LocalIngress::VerifiedWindowsFixtureOwner) {
+            const ACTOR: &str = "windows-owner-fixture-echo";
+            let exact_actor = payload.get("actor_id").and_then(|value|value.as_str()) == Some(ACTOR);
+            let admitted = match op.as_str() {
+                "kernel.health" => {
+                    let mut health=host.handle_health().await;
+                    health.capabilities.clear();
+                    health.sandbox_mode=None;
+                    health.sandbox_backend=None;
+                    send_ok(&out_tx,id,serde_json::to_value(health).unwrap());
+                    continue;
+                }
+                "actors.get" => exact_actor,
+                "journal.watch" => exact_actor && watch_tokens.is_empty()
+                    && payload.get("include_children").and_then(|v|v.as_bool()) != Some(true)
+                    && payload.get("include_ephemeral").and_then(|v|v.as_bool()) != Some(true),
+                "journal.unwatch" => payload.get("subscription_id").and_then(|v|v.as_str())
+                    .is_some_and(|sid|watch_tokens.contains_key(sid)),
+                "channels.send" => exact_actor
+                    && payload.get("idempotency_key").and_then(|v|v.as_str()) == Some("fixture-start")
+                    && payload.get("payload") == Some(&json!({"question":"fixture request"}))
+                    && payload.get("priority").and_then(|v|v.as_str()) == Some("normal"),
+                _ => false,
+            };
+            if !admitted {
+                send_err(&out_tx,id,KernelError::new(KernelErrorCode::CapabilityDenied,
+                    "Windows fixture owner scope denied"));
+                continue;
+            }
+            match dispatch_client_op(&host,&conn_id,&op,payload,out_tx.clone(),Arc::clone(&watch_tokens)).await {
+                Ok(value)=>send_ok(&out_tx,id,value),
+                Err(error)=>send_err(&out_tx,id,error),
             }
             continue;
         }

@@ -32,6 +32,13 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// inside this helper; stdio callers receive a correlated reply only. No
 /// actor/model credentials or executable/profile paths can be supplied.
 pub async fn run_parent(state: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    run_parent_with_child(state, "windows-owner-stdio-preflight-child").await
+}
+#[cfg(feature = "windows-runtime-fixture")]
+pub async fn run_actor_fixture_parent(state: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    run_parent_with_child(state, "windows-owner-actor-fixture-child").await
+}
+async fn run_parent_with_child(state:&Path, child_command:&str) -> Result<(), Box<dyn std::error::Error>> {
     let mut input = BufReader::new(tokio::io::stdin());
     let call = read_call(&mut input).await?.ok_or_else(|| {
         io::Error::new(
@@ -45,7 +52,7 @@ pub async fn run_parent(state: &Path) -> Result<(), Box<dyn std::error::Error>> 
     // provider or actor, and no existing state is opened.
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .arg("windows-owner-stdio-preflight-child")
+        .arg(child_command)
         .arg("--data-dir")
         .arg(state)
         .stdout(Stdio::null());
@@ -178,6 +185,45 @@ pub async fn run_child(state: &Path) -> Result<(), Box<dyn std::error::Error>> {
     );
     kernel_host::server::run_verified_windows_owner_stream(host, proof, CancellationToken::new())
         .await;
+    drop(lease);
+    drop(root);
+    Ok(())
+}
+
+/// Test-only trusted embedding uses a fixed Echo actor, no mounts or grants.
+#[cfg(feature = "windows-runtime-fixture")]
+pub async fn run_actor_fixture_child(state:&Path) -> Result<(),Box<dyn std::error::Error>> {
+    use duya_protocol::{BudgetSpec,HarnessSpec,SupervisionPolicy};
+    use kernel_core::{CreateActorParams,KernelStorage};
+    let proof=AuthenticatedBridgeServer::from_inherited_stdin()?.accept_owned(Instant::now()+DEADLINE).await?;
+    let root=WindowsStateRoot::create_new(state)?;
+    let lease=root.acquire_instance_lease()?;
+    let storage=Arc::new(SqliteStorage::open(SqliteStorageConfig::new(&lease.checked_sqlite_path()?))?);
+    let actor="windows-owner-fixture-echo";
+    storage.create_actor(CreateActorParams {
+        actor_id:actor.into(),parent_actor_id:None,root_correlation_id:"fixture-owner-echo".into(),
+        harness_spec:HarnessSpec::Template{name:"windows-owned-fixture".into()},mounts:vec![],
+        environment:None,grants:vec![],budget:BudgetSpec::default(),supervision:SupervisionPolicy::default(),
+        metadata:serde_json::json!({}),max_consecutive_failures:3,now_ms:KernelHost::now_ms(),
+    })?;
+    let host=KernelHost::new(KernelHostConfig::new(root.path().join("unused.sock"),"full"),
+        storage.clone(),Arc::new(DriverDispatcher::with_sandbox_mode(SandboxMode::Enforce)));
+    // The feature is compiled only in CI and gets its trusted fixture runtime
+    // from the test harness, not the public wire. Product has no such command.
+    let node=std::env::var_os("DUYA_TEST_NODE_BIN").ok_or_else(||io::Error::other("missing fixture Node"))?;
+    let script=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs");
+    host.admit_windows_diagnostic_actor(actor,None,Arc::new(move||{
+        let mut command=tokio::process::Command::new(&node);
+        command.arg(&script).env_remove("DUYA_TEST_WRONG_ACTOR")
+            .env_remove("DUYA_TEST_STALE_EPOCH").env_remove("DUYA_TEST_RECOVERY");
+        command
+    })).await?;
+    let shutdown=CancellationToken::new();
+    host.spawn_scheduler_loop(shutdown.clone());
+    kernel_host::server::run_verified_windows_fixture_owner_stream(host,proof,shutdown.clone()).await;
+    shutdown.cancel();
+    drop(storage);
     drop(lease);
     drop(root);
     Ok(())
