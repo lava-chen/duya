@@ -16,6 +16,8 @@ gpg --batch --import "$path/pinned-key.asc"
 gpg --batch --export > "$work/pinned.gpg"
 gpgv --status-fd 1 --keyring "$work/pinned.gpg" "$path/SHA256SUMS.signed.asc" "$path/SHA256SUMS.signed" | grep -E "^\[GNUPG:\] VALIDSIG $expected_subkey .* $expected_primary$"
 (cd "$path" && sha256sum -c SHA256SUMS.signed)
+printf 'EXACT_SIGNED_RPM_SHA256=%s\n' "$(sha256sum "$rpm_file" | cut -d' ' -f1)"
+printf 'SOURCE_COMMIT=%s\n' "$(node -p 'require("/accept/input/new/signing-receipt.json").sourceCommit')"
 rpm --dbpath "$work/rpmdb" --import "$path/pinned-key.asc"
 rpmkeys --dbpath "$work/rpmdb" --checksig --verbose "$rpm_file" | tee "$work/rpm-verification.txt"
 grep -Ei 'signature.*(6011c101e18310a3|345807634ef3e16000655b9d6011c101e18310a3|e3760c8f87c8fef2f9abd5ac2e6aa788cb9dc0a8).*: OK' "$work/rpm-verification.txt"
@@ -76,6 +78,14 @@ if [[ $mode == upgrade ]]; then
  rpm -q duya-desktop zcode
 fi
 printf '\nPASS: exact signed RPM independently verified; %s transaction completed with local package signature enforcement and exact embedded Kernel hash.\n' "$mode"
+# Actual production-signed package reinstall is a distinct acceptance gate.
+dnf -y --setopt=localpkg_gpgcheck=1 reinstall "$rpm_file"
+[[ $(rpm -q --qf '%{VERSION}\t%{ARCH}' duya-desktop-new) == $'0.1.3\tx86_64' ]]
+[[ -L /usr/bin/duya-desktop-new && $(readlink -- /usr/bin/duya-desktop-new) == /opt/DUYA-Desktop/duya-desktop-new && -x /usr/bin/duya-desktop-new ]]
+grep -Fx 'Exec=/opt/DUYA-Desktop/duya-desktop-new %U' /usr/share/applications/duya-desktop-new.desktop
+printf '%s  %s\n' "$expected_kernel" /opt/DUYA-Desktop/resources/bin/duya-kerneld | sha256sum -c -
+if [[ $mode == upgrade ]]; then sha256sum -c /tmp/duya-fixtures.SHA256SUMS /tmp/duya-state.SHA256SUMS; rpm -q duya-desktop zcode; fi
+printf '\nPASS: exact production-signed RPM reinstall, direct link and embedded Kernel preserved.\n'
 # Package and desktop smoke have distinct results. Do not change security
 # settings or run as root if nested rootless isolation blocks normal launch.
 getent passwd duyaqa >/dev/null || useradd -m duyaqa

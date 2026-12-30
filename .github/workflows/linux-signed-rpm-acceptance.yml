@@ -45,25 +45,56 @@ jobs:
             rehearsal) : ;;
             *) echo 'Unknown acceptance mode'; exit 2 ;;
           esac
+      - name: Prepare standard rootless Podman runtime (no security bypass)
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/rpm-acceptance"
+          if ! command -v podman >/dev/null || ! command -v newuidmap >/dev/null || ! command -v newgidmap >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          fi
+          user=$(id -un)
+          # Only normal subordinate ID setup for this disposable runner account;
+          # never alter kernel/AppArmor/SELinux/sandbox settings.
+          if ! grep -q "^$user:" /etc/subuid || ! grep -q "^$user:" /etc/subgid; then
+            start=$(python3 - <<'PY_SUBID'
+          ranges=[]
+          for p in ('/etc/subuid','/etc/subgid'):
+              for line in open(p):
+                  u,start,count=line.strip().split(':');start=int(start);count=int(count);ranges.append((start,start+count))
+          for start in range(200000,40000000,65536):
+              if not any(start<end and begin<start+65536 for begin,end in ranges):
+                  print(start);break
+          else:raise SystemExit('No free subordinate ID range')
+          PY_SUBID
+            )
+            if ! grep -q "^$user:" /etc/subuid; then sudo usermod --add-subuids "$start-$((start+65535))" "$user"; fi
+            if ! grep -q "^$user:" /etc/subgid; then sudo usermod --add-subgids "$start-$((start+65535))" "$user"; fi
+          fi
+          podman --version | tee "$base/results/container-runtime.log"
+          podman info --format '{{.Host.Security.Rootless}}' | tee -a "$base/results/container-runtime.log" | grep -Fx true
+          podman unshare cat /proc/self/uid_map >> "$base/results/container-runtime.log"
       - name: Rehearse and verify inside unprivileged Fedora containers
         shell: bash
         run: |
           set -euo pipefail
           base="$RUNNER_TEMP/rpm-acceptance"
           image=registry.fedoraproject.org/fedora@sha256:7adb6f28d5ec08d6a0c67e93c74709d27b80a4873e0589ff1f95d1c9457cf378
-          tag=duya-rpm-acceptance-base:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
+          tag=localhost/duya-rpm-acceptance-base:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
           upgrade_container=duya-rpm-upgrade-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
           clean_container=duya-rpm-clean-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
-          trap 'docker rm -f "$upgrade_container" "$clean_container" >/dev/null 2>&1 || true; docker image rm "$tag" >/dev/null 2>&1 || true' EXIT
-          docker run -d --name "$upgrade_container" -v "$base/input:/accept/input:ro" -v "$base/tools:/accept/tools:ro" "$image" sleep infinity
-          docker inspect "$upgrade_container" --format '{{.HostConfig.Privileged}}' | grep -Fx false
-          docker exec "$upgrade_container" dnf -y install rpm-build rpm-sign gnupg2 nodejs xorg-x11-server-Xvfb xauth bubblewrap dbus-daemon util-linux procps-ng cpio gtk3 libnotify nss libXScrnSaver libXtst xdg-utils at-spi2-core libuuid alsa-lib > "$base/results/deps.log" 2>&1 || { tail -100 "$base/results/deps.log"; exit 1; }
-          docker commit "$upgrade_container" "$tag" >/dev/null
-          docker exec "$upgrade_container" bash /accept/tools/prepare-legacy-fixtures.sh > "$base/results/legacy-fixtures.log" 2>&1 || { tail -100 "$base/results/legacy-fixtures.log"; exit 1; }
+          trap 'podman rm -f "$upgrade_container" "$clean_container" >/dev/null 2>&1 || true; podman image rm "$tag" >/dev/null 2>&1 || true' EXIT
+          podman run -d --name "$upgrade_container" -v "$base/input:/accept/input:ro" -v "$base/tools:/accept/tools:ro" "$image" sleep infinity
+          podman inspect "$upgrade_container" --format '{{.HostConfig.Privileged}}' | grep -Fx false
+          podman exec "$upgrade_container" bash -c 'cat /etc/fedora-release; uname -m; rpm --version; dnf --version' >> "$base/results/container-runtime.log"
+          podman exec "$upgrade_container" dnf -y install rpm-build rpm-sign gnupg2 nodejs xorg-x11-server-Xvfb xauth bubblewrap dbus-daemon util-linux procps-ng cpio gtk3 libnotify nss libXScrnSaver libXtst xdg-utils at-spi2-core libuuid alsa-lib > "$base/results/deps.log" 2>&1 || { tail -100 "$base/results/deps.log"; exit 1; }
+          podman commit --include-volumes=false "$upgrade_container" "$tag" >/dev/null
+          podman exec "$upgrade_container" bash /accept/tools/prepare-legacy-fixtures.sh > "$base/results/legacy-fixtures.log" 2>&1 || { tail -100 "$base/results/legacy-fixtures.log"; exit 1; }
           mode=$(jq -er '.mode' .github/qa-rpm-acceptance/inputs.json)
           if [[ "$mode" == diagnose-unsigned ]]; then
             source=$(jq -er '.source' .github/qa-rpm-acceptance/inputs.json)
-            docker exec "$upgrade_container" bash /accept/tools/diagnose-unsigned-upgrade.sh "$source" > "$base/results/unsigned-diagnostic.log" 2>&1 || { tail -100 "$base/results/unsigned-diagnostic.log"; exit 1; }
+            podman exec "$upgrade_container" bash /accept/tools/diagnose-unsigned-upgrade.sh "$source" > "$base/results/unsigned-diagnostic.log" 2>&1 || { tail -100 "$base/results/unsigned-diagnostic.log"; exit 1; }
             grep 'DIAGNOSTIC ACTUAL CANDIDATE' "$base/results/unsigned-diagnostic.log" >> "$GITHUB_STEP_SUMMARY"
             echo 'Disposable signature diagnosis only; not public release acceptance.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -73,9 +104,9 @@ jobs:
           fi
           test -d "$base/input/new"
           upgrade_status=0; clean_status=0
-          docker exec "$upgrade_container" bash /accept/tools/accept-signed.sh upgrade > "$base/results/upgrade.log" 2>&1 || upgrade_status=$?
-          docker run -d --name "$clean_container" -v "$base/input:/accept/input:ro" -v "$base/tools:/accept/tools:ro" "$tag" sleep infinity
-          docker exec "$clean_container" bash /accept/tools/accept-signed.sh clean > "$base/results/clean.log" 2>&1 || clean_status=$?
+          podman exec "$upgrade_container" bash /accept/tools/accept-signed.sh upgrade > "$base/results/upgrade.log" 2>&1 || upgrade_status=$?
+          podman run -d --name "$clean_container" -v "$base/input:/accept/input:ro" -v "$base/tools:/accept/tools:ro" "$tag" sleep infinity
+          podman exec "$clean_container" bash /accept/tools/accept-signed.sh clean > "$base/results/clean.log" 2>&1 || clean_status=$?
           printf 'Upgrade status: %s; clean status: %s\n' "$upgrade_status" "$clean_status" | tee "$base/results/status.txt" >> "$GITHUB_STEP_SUMMARY"
           if (( upgrade_status || clean_status )); then tail -40 "$base/results/upgrade.log"; tail -40 "$base/results/clean.log"; exit 1; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
