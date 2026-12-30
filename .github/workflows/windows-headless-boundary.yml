@@ -3,7 +3,7 @@ on:
   push:
     branches: [fix/windows-trusted-root]
     paths:
-      - 'kernel/tests/windows/check-no-console-parent.ps1'
+      - 'kernel/tests/windows/**'
       - '.github/workflows/windows-headless-boundary.yml'
   workflow_dispatch:
 permissions:

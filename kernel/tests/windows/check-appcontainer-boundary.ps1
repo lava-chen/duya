@@ -11,6 +11,7 @@ $registryKey = "Software\DuyaCI-"+[guid]::NewGuid().ToString("N")
 $registryCreated=$false
 $registryCapability = if($Mode -eq "RegistryRead"){[AppContainerBoundaryFixture]::RegistryReadCapability()}else{""}
 $listener = $null
+if($RequireNoConsole){[AppContainerBoundaryFixture]::DetachTrustedFixtureConsole()}
 Write-Output "Trusted fixture host has console: $([AppContainerBoundaryFixture]::HasConsole())"
 if($RequireNoConsole -and [AppContainerBoundaryFixture]::HasConsole()){throw "trusted GUI-parent simulation unexpectedly has a console"}
 try {

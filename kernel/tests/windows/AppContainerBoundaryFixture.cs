@@ -57,6 +57,7 @@ public static class AppContainerBoundaryFixture {
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode)] static extern int RegSetValueExW(IntPtr key,string name,uint reserved,uint type,byte[] bytes,uint length);
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode)] static extern int RegDeleteTreeW(IntPtr parent,string path);
     [DllImport("advapi32.dll")] static extern int RegCloseKey(IntPtr key);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool FreeConsole();
     [DllImport("kernel32.dll",SetLastError=true)] static extern uint GetConsoleProcessList([Out] uint[] processes,uint count);
     [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
@@ -85,6 +86,12 @@ public static class AppContainerBoundaryFixture {
         }
     }
     public static bool HasConsole(){return GetConsoleProcessList(new uint[1],1)>0;}
+    public static void DetachTrustedFixtureConsole(){
+        // This is called only by the throwaway trusted fixture process,
+        // never the parent runner or a sandboxed/untrusted child.
+        if(HasConsole())Check(FreeConsole(),"detach trusted diagnostic host console");
+        if(HasConsole())throw new InvalidOperationException("trusted diagnostic host still has console");
+    }
     static readonly IntPtr CurrentUser=new IntPtr(unchecked((int)0x80000001));
     static void CheckFixtureKey(string path){
         if(!System.Text.RegularExpressions.Regex.IsMatch(path,@"^Software\\DuyaCI-[0-9a-f]{32}$"))
