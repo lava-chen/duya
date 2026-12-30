@@ -141,6 +141,38 @@ pub(crate) struct VerifiedProviderPackage<'a> {
 }
 
 impl<'a> VerifiedProviderPackage<'a> {
+    /// Fixture bridge from already publisher-verified Node bytes to the
+    /// regulated LPAC stage. Never supplies an approval decision for the
+    /// Harness bundle; the caller must bind the independently approved digest.
+    #[cfg(all(test, feature = "windows-runtime-fixture"))]
+    pub(crate) fn prepare_lpac_fixture_stage(
+        &self, parent: &Path, bundle: &WindowsInstallFile<'_>, bundle_digest: [u8; 32],
+    ) -> io::Result<kernel_environment::trusted_config::WindowsLpacStage> {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::fs::FileExt;
+        let node = self._files.iter().find(|file| file.path().file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("node.exe")))
+            .ok_or_else(|| io::Error::other("signed Node file proof missing"))?;
+        let len = node.file().metadata()?.len();
+        if len == 0 || len > 160 * 1024 * 1024 {
+            return Err(io::Error::other("signed Node size invalid"));
+        }
+        // Read the exact retained signed handle, never a second path open.
+        let mut hash = Sha256::new();
+        let mut offset = 0;
+        let mut chunk = vec![0_u8; 64 * 1024];
+        while offset < len {
+            let want = chunk.len().min((len - offset) as usize);
+            let n = node.file().seek_read(&mut chunk[..want], offset)?;
+            if n == 0 { return Err(io::Error::other("signed Node truncated")); }
+            hash.update(&chunk[..n]);
+            offset += n as u64;
+        }
+        kernel_environment::trusted_config::WindowsLpacStage::prepare(
+            parent, node, hash.finalize().into(), bundle, bundle_digest,
+        )
+    }
+
     /// Construct command only from retained verified fixed artifacts. The
     /// process generation retains the proof until it is destroyed; no caller
     /// may substitute an executable, Node binary, worker or environment.

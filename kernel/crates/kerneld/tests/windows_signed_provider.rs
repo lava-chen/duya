@@ -13,7 +13,7 @@ use kernel_host::{KernelHost, KernelHostConfig};
 use kernel_storage_sqlite::{SqliteStorage, SqliteStorageConfig};
 use tokio_util::sync::CancellationToken;
 use kernel_drivers::model_service_routes::ModelServiceRoutes;
-use kernel_environment::trusted_config::WindowsStateRoot;
+use kernel_environment::trusted_config::{PrivateConsoleProof,WindowsInstallRoot,WindowsStateRoot};
 use kernel_local_ipc::windows_provider_package::PackageLayout;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, AsyncBufReadExt, BufReader},
@@ -113,9 +113,19 @@ max_concurrency = 1
         KernelHostConfig::new(state.path().join("unused.sock"),"full"),
         storage.clone(), drivers,
     );
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../sdk/typescript/packages/harness-sdk/test/owned-stdio-model-fixture.mjs");
-    let node = std::env::var_os("DUYA_TEST_NODE_BIN").expect("native SDK fixture Node");
+    let approved_bundle_path = PathBuf::from(std::env::var_os("DUYA_TEST_LPAC_MODEL_BUNDLE").expect("CI-approved bundled SDK fixture"));
+    let digest_text = std::env::var("DUYA_TEST_LPAC_MODEL_DIGEST").expect("independent fixture digest");
+    let mut bundle_digest = [0_u8; 32];
+    for (i, byte) in bundle_digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest_text[i*2..i*2+2],16).unwrap();
+    }
+    let stage_parent = install.parent().unwrap().join(format!("fixture-lpac-{}",ulid::Ulid::new()));
+    let stage_root = WindowsStateRoot::create_new(&stage_parent).unwrap();
+    drop(stage_root);
+    std::fs::copy(approved_bundle_path, stage_parent.join("approved.mjs")).unwrap();
+    let fixture_source = WindowsInstallRoot::acquire(&stage_parent).unwrap();
+    let bundle = fixture_source.acquire_file(std::path::Path::new("approved.mjs")).unwrap();
+    let broker = Arc::new(PrivateConsoleProof::create_dedicated().unwrap());
     // Same private narrow transport and actual SDK, but only the second actor
     // has an exact capability grant. No user-controlled epoch or model path.
     let scheduler_stop=CancellationToken::new();
@@ -132,17 +142,14 @@ max_concurrency = 1
             environment:None, grants, budget:BudgetSpec::default(), supervision:SupervisionPolicy::default(),
             metadata:serde_json::json!({}), max_consecutive_failures:3, now_ms:now,
         }).unwrap();
-        let launch_node=node.clone();
-        let launch_script=script.clone();
-        host.admit_windows_diagnostic_actor(actor,Some("/models/exact".into()),Arc::new(move || {
-            let mut command=tokio::process::Command::new(&launch_node);
-            command.arg(&launch_script).env("DUYA_TEST_MODEL_DENIED", if denied {"1"} else {"0"});
-            command
-        })).await.unwrap();
+        let proof = root.verify_signed(Some(commit), &[pin]).unwrap();
+        let stage = Arc::new(proof.prepare_lpac_fixture_stage(&stage_parent,&bundle,bundle_digest).unwrap());
+        drop(proof);
+        host.admit_windows_lpac_diagnostic_actor(actor,Some("/models/exact".into()),stage,broker.clone()).await.unwrap();
         storage.admit_message(AdmitMessageParams {
             actor_id:actor.into(),idempotency_key:"fixture-start".into(),priority:MessagePriority::Normal,
             sender:SenderIdentity{kind:SenderKind::Client,id:"fixture-owner".into()},correlation_id:None,causation_ref:None,
-            payload:serde_json::json!({"question":"fixture request"}),now_ms:KernelHost::now_ms(),
+            payload:serde_json::json!({"question":"fixture request","denied":denied}),now_ms:KernelHost::now_ms(),
         }).unwrap();
         timeout(Duration::from_secs(60),async {
             loop {
@@ -163,6 +170,9 @@ max_concurrency = 1
     scheduler_stop.cancel();
     drop(host);
     drop(storage);
+    drop(bundle);
+    drop(fixture_source);
+    let _=std::fs::remove_dir_all(&stage_parent);
     // A post-launch modification must invalidate the pinned signed byte tuple.
     timeout(Duration::from_secs(5),async {
         loop {

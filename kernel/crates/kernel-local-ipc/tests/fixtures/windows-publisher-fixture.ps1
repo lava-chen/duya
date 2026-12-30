@@ -101,6 +101,10 @@ try {
   $signed = Set-AuthenticodeSignature -FilePath $catalog -Certificate $trusted -HashAlgorithm SHA256
   if ($signed.Status -ne 'Valid') { throw "signed package catalog fixture status: $($signed.Status)" }
   $env:DUYA_TEST_SIGNED_PROVIDER_PACKAGE = $package
+  $env:DUYA_TEST_LPAC_MODEL_BUNDLE = Join-Path $fixture 'approved-lpac-model.mjs'
+  npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-stdio-model-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$env:DUYA_TEST_LPAC_MODEL_BUNDLE"
+  if ($LASTEXITCODE -ne 0) { throw 'approved SDK model fixture bundle failed' }
+  $env:DUYA_TEST_LPAC_MODEL_DIGEST = (Get-FileHash -LiteralPath $env:DUYA_TEST_LPAC_MODEL_BUNDLE -Algorithm SHA256).Hash.ToLowerInvariant()
   $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
   cargo test --manifest-path kernel/Cargo.toml --locked --target $TargetTriple -p kerneld --features windows-runtime-fixture --test windows_signed_provider -- --ignored
   if ($LASTEXITCODE -ne 0) { throw "native signed provider package test failed: $LASTEXITCODE" }

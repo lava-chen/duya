@@ -210,19 +210,36 @@ pub async fn run_actor_fixture_child(state:&Path) -> Result<(),Box<dyn std::erro
         storage.clone(),Arc::new(DriverDispatcher::with_sandbox_mode(SandboxMode::Enforce)));
     // The feature is compiled only in CI and gets its trusted fixture runtime
     // from the test harness, not the public wire. Product has no such command.
+    use kernel_environment::trusted_config::{PrivateConsoleProof,WindowsInstallRoot,WindowsLpacStage};
+    use sha2::{Digest,Sha256};
     let node=std::env::var_os("DUYA_TEST_NODE_BIN").ok_or_else(||io::Error::other("missing fixture Node"))?;
-    let script=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs");
-    host.admit_windows_diagnostic_actor(actor,None,Arc::new(move||{
-        let mut command=tokio::process::Command::new(&node);
-        command.arg(&script).env_remove("DUYA_TEST_WRONG_ACTOR")
-            .env_remove("DUYA_TEST_STALE_EPOCH").env_remove("DUYA_TEST_RECOVERY");
-        command
-    })).await?;
+    let bundle=std::env::var_os("DUYA_TEST_OWNER_LPAC_BUNDLE").ok_or_else(||io::Error::other("missing approved owner LPAC fixture"))?;
+    let digest_text=std::env::var("DUYA_TEST_OWNER_LPAC_DIGEST")?;
+    if digest_text.len()!=64||!digest_text.is_ascii(){return Err(io::Error::other("invalid fixture digest").into());}
+    let mut bundle_digest=[0_u8;32];
+    for (i,byte) in bundle_digest.iter_mut().enumerate(){*byte=u8::from_str_radix(&digest_text[i*2..i*2+2],16)?;}
+    let fixture_parent=std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(||io::Error::other("missing fixture LOCALAPPDATA"))?)
+        .join(format!("duya-owner-lpac-fixture-{}",ulid::Ulid::new()));
+    let fixture_root=WindowsStateRoot::create_new(&fixture_parent)?;
+    drop(fixture_root);
+    std::fs::copy(node,fixture_parent.join("node.exe"))?;
+    std::fs::copy(bundle,fixture_parent.join("approved.mjs"))?;
+    let node_digest=Sha256::digest(std::fs::read(fixture_parent.join("node.exe"))?).into();
+    let fixture_source=WindowsInstallRoot::acquire(&fixture_parent)?;
+    let stage=Arc::new(WindowsLpacStage::prepare(&fixture_parent,
+        &fixture_source.acquire_file(Path::new("node.exe"))?,node_digest,
+        &fixture_source.acquire_file(Path::new("approved.mjs"))?,bundle_digest)?);
+    // This process is the authenticated native broker, not Desktop Main
+    // or the user terminal. It exclusively owns a fresh invisible console.
+    let broker=Arc::new(PrivateConsoleProof::create_dedicated()?);
+    host.admit_windows_lpac_diagnostic_actor(actor,None,stage,broker).await?;
     let shutdown=CancellationToken::new();
     host.spawn_scheduler_loop(shutdown.clone());
     kernel_host::server::run_verified_windows_fixture_owner_stream(host,proof,shutdown.clone()).await;
     shutdown.cancel();
+    drop(fixture_source);
+    let _=std::fs::remove_dir_all(&fixture_parent);
     drop(storage);
     drop(lease);
     drop(root);

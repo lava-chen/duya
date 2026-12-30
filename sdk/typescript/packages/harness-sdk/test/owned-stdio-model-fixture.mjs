@@ -8,7 +8,7 @@ const boot = await harness.bootstrap();
 const message = await harness.receive({ timeoutMs: 1000 });
 assert.equal(message.payload.question, "fixture request");
 const denial = err => err.code === "CAPABILITY_DENIED";
-if (process.env.DUYA_TEST_MODEL_DENIED === "1") {
+if (message.payload.denied === true || process.env.DUYA_TEST_MODEL_DENIED === "1") {
   assert.equal(boot.grants.length, 0);
   await assert.rejects(harness.invoke("/models/exact", "complete", { prompt: "not authorized" }, {
     idempotencyKey: "fixture-denied-model", stream: true,

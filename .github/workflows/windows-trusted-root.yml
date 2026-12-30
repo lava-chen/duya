@@ -84,6 +84,12 @@ jobs:
 
           cargo build --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --features windows-runtime-fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:DUYA_TEST_OWNER_LPAC_BUNDLE = Join-Path $env:RUNNER_TEMP "approved-owner-lpac.mjs"
+          npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$env:DUYA_TEST_OWNER_LPAC_BUNDLE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:DUYA_TEST_OWNER_LPAC_DIGEST = (Get-FileHash -LiteralPath $env:DUYA_TEST_OWNER_LPAC_BUNDLE -Algorithm SHA256).Hash.ToLowerInvariant()
           $env:DUYA_NATIVE_OWNER_ACTOR_FIXTURE = $env:DUYA_NATIVE_OWNER_PREFLIGHT
           node --test sdk/typescript/packages/client-sdk/test/owned-stdio.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -92,7 +98,8 @@ jobs:
       - name: Check Main-to-renderer IPC adapter using actual native owner SDK child
         shell: pwsh
         run: |
-          npm ci --ignore-scripts --no-audit --no-fund
+          $env:DUYA_TEST_OWNER_LPAC_BUNDLE = Join-Path $env:RUNNER_TEMP "approved-owner-lpac.mjs"
+          $env:DUYA_TEST_OWNER_LPAC_DIGEST = (Get-FileHash -LiteralPath $env:DUYA_TEST_OWNER_LPAC_BUNDLE -Algorithm SHA256).Hash.ToLowerInvariant()
           $env:DUYA_NATIVE_OWNER_PREFLIGHT = Join-Path $PWD 'kernel/target/${{ matrix.triple }}/debug/duya-kerneld.exe'
           $env:DUYA_NATIVE_OWNER_ACTOR_FIXTURE = $env:DUYA_NATIVE_OWNER_PREFLIGHT
           $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
