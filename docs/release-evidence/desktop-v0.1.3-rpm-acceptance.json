@@ -1,0 +1,50 @@
+{
+  "acceptanceArtifactID": 18253181537,
+  "acceptanceArtifactURL": "https://github.com/lava-chen/duya/actions/runs/52779175553/artifacts/18253181537",
+  "acceptanceRunID": 52779175553,
+  "acceptanceRunURL": "https://github.com/lava-chen/duya/actions/runs/52779175553",
+  "checks": {
+    "coexistence": "PASS",
+    "freshInstall": "PASS",
+    "launch": "PASS",
+    "legacyUpgrade": "PASS",
+    "reinstall": "PASS",
+    "signature": "PASS",
+    "uninstall": "PASS"
+  },
+  "evidenceSHA256": {
+    "artifact.json": "50ad3e71b964c97205f48ad3c43df860cf45080f5634131f2ec9e1aaca46ab93",
+    "clean.log": "64e24152dd2735d17026b03d9a389a1a446783f4a28af936a74664bfa0d3c4ad",
+    "container-runtime.log": "353a17c7b0cf9a07f3b6e1f8681589e5e5de0fced21dab1f56e27214e8aebd77",
+    "legacy-fixtures.log": "53d90a031757292ac2112ba255e654b897e9e16d977b48562fc82b1750d498c1",
+    "qa-playwright-integrity.json": "a5e050f6c924aed6329609776944f1c0238ae01d580820b061439eb9cbef0196",
+    "run.json": "284d92c23bcfc2ad24fa7ac08471dfa026894fbfcde26b1c191c1fe7e768d851",
+    "stage.log": "54e74623be4e8a40aba525d9398006cb8f4596fc2774731eb87efdd64544be36",
+    "status.txt": "18cb5bc26f4e848dfd537752f523d238d3df1fe0c4c7b917ba1b204d7b0625a3",
+    "upgrade.log": "28c6347a2e20384a51ea1787a0749371a97687128dc6c92f718c2e87f6e5f540",
+    "validsig.txt": "ad1520d39b871d12b95c8acb84df67f85e440c00339dd8890971072157614b9e"
+  },
+  "evidenceScope": {
+    "coexistence": "Synthetic legacy duya-desktop 0.8.1 and zcode 3.17.2 RPMs with the exact original /opt/DUYA and /usr/lib/.build-id collision paths. Their marker bytes, ownership and legacy/new user-state sentinels preserved; not a test of real legacy application binaries or automatic data migration.",
+    "environment": "Fedora 45 x86_64 user namespace, Podman 4.9.3 rootless (uid 1001 mapped to container root, ordinary duyaqa runtime user), hosted Linux runner with Xvfb, not GNOME Software or physical GUI session.",
+    "freshInstall": "Clean Fedora 45 test container package database, exact final RPM installed, direct command link and expected desktop Exec, exact embedded Kernel hash.",
+    "launch": "Installed production executable launched as normal user in Xvfb; Chromium no-sandbox switch absent, BrowserWindow sandbox and context isolation enabled, Node integration disabled; Coding UI rendered; protected embedded Kernel rejected missing/wrong tokens, authenticated health verified, graceful process shutdown. No real API model task, full GNOME desktop or custom Harness end-to-end claim.",
+    "legacyUpgrade": "Exact historical signed Duya RPM 0.1.2 (official SHA256 0e659f9ec819947db6f4eb3a1342c49df954659d29d96b515c27b9105fd4da37) upgraded to exact signed 0.1.3 with the rotated key and signature enforcement.",
+    "reinstall": "Same exact production-signed RPM reinstalled successfully after both fresh and upgrade transactions; command link and Kernel hash preserved.",
+    "signature": "Exact GitHub ZIP digest and receipt verified; pinned primary/subkey detached signature; actual RPM packet/signature and payload checks; old key alone rejected; DNF localpkg_gpgcheck=1.",
+    "uninstall": "Exact new RPM and own direct launcher/Desktop entry removed after both tests; legacy package/state not altered."
+  },
+  "platform": "Fedora 45 x86_64",
+  "qaCommit": "a1a1db3fd481b7cfdab9ccc754fd2616ad83b67e",
+  "result": "PASS",
+  "rpmSha256": "1ea61b8db2cc36b96d70298ec8d9c62035b1ba7ec3411c56f28edc43c5c55590",
+  "schema": 1,
+  "signedArtifactID": 18251711931,
+  "signedArtifactZipSHA256": "6023062641ec33cb7f641d8d10c33c7688a73f786aa67b520b8daca8dc28f528",
+  "signerPrimary": "E3760C8F87C8FEF2F9ABD5AC2E6AA788CB9DC0A8",
+  "signerRunID": 52777227415,
+  "signerRunURL": "https://github.com/lava-chen/duya/actions/runs/52777227415",
+  "signingSubkey": "345807634EF3E16000655B9D6011C101E18310A3",
+  "source": "3dd75dc8cc7a8760c92daa9ffa018d63067e428d",
+  "sourceTree": "33d405c14e1971bd030ea948a84a2ed8bdbc6f53"
+}
