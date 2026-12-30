@@ -8,67 +8,74 @@ Run on the exact staged candidate pinned by the trusted receipt and check the re
 
 Do not mark any unavailable signature, timestamp, Gatekeeper, or native platform check as passed.
 
-## RPM release key
+## RPM release key rotation (2026-12-30)
 
-The Duya RPM public key is in `resources/keys/DUYA-RPM-GPG-KEY.asc`.
-Its fingerprint is `D036 8A88 658B 1D9B AE04 47DB 7A31 8418 FC72 F17A`.
-Verify this fingerprint through a trusted independent channel before importing the key.
+The current release public certificate is
+`resources/keys/DUYA-RPM-GPG-KEY.asc`. The new cert-only primary and dedicated
+signing-only subkey are pinned independently:
+
+- Primary fingerprint: `E376 0C8F 87C8 FEF2 F9AB D5AC 2E6A A788 CB9D C0A8`
+- Signing subkey: `3458 0763 4EF3 E160 0065 5B9D 6011 C101 E183 10A3`
+- Signing subkey expiry: 2027-12-30 UTC
+
+Verify the complete fingerprints through a trusted independent channel
+before importing this public certificate. The already-published Linux RPM
+0.1.2 continues to use its original public key, primary fingerprint
+`D036 8A88 658B 1D9B AE04 47DB 7A31 8418 FC72 F17A`. Its certificate is
+retained as `resources/keys/DUYA-RPM-GPG-KEY-0.1.2-legacy.asc` and the original
+public key and RPM attached to `linux-rpm/v0.1.2` remain unchanged. The signed
+0.1.2 RPM SHA-256 is
+`0e659f9ec819947db6f4eb3a1342c49df954659d29d96b515c27b9105fd4da37`.
+
+Use the old public cert for 0.1.2, and the new public cert for later releases
+signed under the rotated key. Do not substitute one for the other. Existing
+users must explicitly verify and import the new cert before accepting a new
+RPM; do not silently replace or revoke the historical trust key.
 
 ```sh
-gpg --show-keys --fingerprint DUYA-RPM-GPG-KEY.asc
+# After independently checking the complete primary + signing subkey fingerprints:
+gpg --show-keys --with-fingerprint --with-subkey-fingerprint DUYA-RPM-GPG-KEY.asc
 sudo rpm --import DUYA-RPM-GPG-KEY.asc
 rpm -Kv DUYA-<version>-x86_64.rpm
 ```
 
-Confirm the output identifies a valid signature from this key. A digest-only
-result is not a signature. The key does not sign packages automatically, and
-Desktop 0.1.1 RPM was released unsigned. RPM signature verification is separate
-from detached checksum-list verification and native installation tests.
+Confirm RPM reports an actual valid OpenPGP signature from the appropriate
+key, not only a digest check. RPM may display a signing subkey key ID or the
+primary fingerprint, depending on its version. The current signing subkey
+ends in `E18310A3`, the new primary in `CB9DC0A8`, and the historical 0.1.2
+signing primary in `FC72F17A`. For a trusted isolated release acceptance
+DB, obtain the public cert independently, import it into an empty dedicated
+RPM database and check the exact candidate:
+
+```sh
+db=$(mktemp -d)
+rpm --dbpath "$db" --import DUYA-RPM-GPG-KEY.asc
+rpmkeys --dbpath "$db" --checksig --verbose DUYA-<version>-x86_64.rpm
+```
+
+Reject unsigned, digest-only, NOKEY and failed verification results. Remove
+the temporary database only after verification. Also check the detached
+signature on the signed checksum list using the trusted keyring and the
+full reviewed signing subkey fingerprint (for new releases), then verify
+every file named by that list. The already-published RPM 0.1.2 has an RPM
+signature and a checksum list, not a claimed detached manifest signature.
+Desktop 0.1.1 RPM was unsigned.
 
 ## Preparing a signed RPM candidate
 
-RPM signing changes the package bytes. Keep the accepted unsigned candidate and
-its independently pinned receipt intact; do not sign in place. Use a new release
-candidate, and never replace an already published version's RPM or checksum list.
-A signed RPM alone does not establish repository metadata trust.
+Follow [protected signing automation](linux-rpm-signing-automation.md).
+Keep the approved unsigned candidate and its original provenance receipt
+intact; RPM signing changes the package bytes. The protected GitHub signing
+environment uses only the specifically approved time-limited signing
+subkey and its separately protected passphrase; the primary secret remains
+offline and is never exported to CI. The workflow verifies the expected
+source, successful native candidate CI, archive and exact package digests,
+uses the source-pinned primary and subkey, retains signed checksum and
+provenance records, and never publishes automatically.
 
-1. On the signing machine, verify the unsigned candidate against its pinned
-   receipt and the successful native smoke record. Copy it to an isolated staging
-   directory. Verify the full fingerprint above through an independent channel,
-   and confirm that the matching private key is available locally. Do not put
-   the private key or passphrase in the repository, an Actions secret, or logs.
-2. Sign only the staged copy using the local RPM signing configuration, for
-   example `rpmsign --addsign DUYA-<version>-x86_64.rpm`. Do not change the other
-   accepted release files. Record the signed RPM's SHA-256 separately from the
-   original receipt: the original receipt cannot authenticate the changed bytes.
-3. On a clean native Linux verifier, independently obtain and fingerprint the
-   public key. Verify the signature using an isolated RPM database containing only
-   that key; do not rely on a key downloaded alongside the package as its own
-   trust anchor. For example:
-
-   ```sh
-   gpg --show-keys --with-fingerprint DUYA-RPM-GPG-KEY.asc
-   db=$(mktemp -d)
-   rpm --dbpath "$db" --initdb
-   rpm --dbpath "$db" --import DUYA-RPM-GPG-KEY.asc
-   rpmkeys --dbpath "$db" --checksig --verbose DUYA-<version>-x86_64.rpm
-   ```
-
-   The fingerprint must match the independently pinned full fingerprint. Check
-   that RPM reports an actual signature from the imported key as `OK` (RPM may
-   display a shortened key ID ending in `FC72F17A`);
-   an unsigned package, digest-only output, `NOKEY`, or any failed check is a
-   failure. The isolated database must contain no other keys. Remove the temporary
-   database after verification. Repeat the native package installation and smoke
-   test on the signed bytes and retain the result alongside their digest.
-4. Once all final artifacts are fixed, generate a new `SHA256SUMS` over the exact
-   release inventory, including the signed RPM, then run `sha256sum -c` against
-   those same files. Pin a new receipt to those final bytes and verify it again
-   immediately before promotion. Retain the original receipt, native test
-   evidence, signed RPM digest, trusted public-key fingerprint, and new receipt
-   separately. A checksum list by itself is not publisher authentication; if
-   signed checksum provenance is claimed, independently sign and verify it with
-   the detached-signature procedure above.
-5. Stage the verified artifacts as a draft for review. Publish only after the
-   signed bytes, final inventory and checksums have been reviewed. Do not claim a
-   package or repository is signed until the corresponding verification passes.
+Verify the final signed RPM on a clean native Linux machine and run the
+native installation and launch acceptance on the exact signed bytes. Stage
+those exact bytes and the final signed manifest for separate release review.
+Never rebuild or overwrite an already-published version after signing.
+An RPM package signature is not an APT repository or package repository
+metadata signature; do not advertise such trust until separately verified.

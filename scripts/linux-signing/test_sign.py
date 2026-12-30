@@ -2,8 +2,37 @@
 import hashlib, json, os, pathlib, secrets, shutil, subprocess, tempfile, unittest, zipfile
 from unittest.mock import patch
 import sign
+import key_health
 
 class SignerTests(unittest.TestCase):
+    def test_reviewed_pin_only(self):
+        sign.assert_signing_subkey_pin(sign.ACTIVE_SUBKEY_FPR)
+        for wrong in (sign.FPR,"0"*40,"",sign.ACTIVE_SUBKEY_FPR.lower()):
+            with self.assertRaises(RuntimeError):
+                sign.assert_signing_subkey_pin(wrong)
+
+    def test_trusted_workflow_checkout(self):
+        with tempfile.TemporaryDirectory(prefix="duya-fixture-checkout-") as path:
+            original=pathlib.Path.cwd()
+            try:
+                os.chdir(path)
+                sign.cmd("git","init","-q")
+                sign.cmd("git","-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","fixture")
+                sha=sign.cmd("git","rev-parse","HEAD").stdout.strip()
+                values={"GITHUB_REPOSITORY":sign.ROOT,"GITHUB_REPOSITORY_ID":str(sign.REPO_ID),
+                        "GITHUB_REF":"refs/heads/master","GITHUB_EVENT_NAME":"workflow_dispatch",
+                        "GITHUB_WORKFLOW_REF":sign.ROOT+"/.github/workflows/linux-rpm-sign.yml@refs/heads/master",
+                        "GITHUB_WORKSPACE":path,"GITHUB_SHA":sha}
+                with patch.dict(os.environ,values):
+                    sign.assert_trusted_checkout("linux-rpm-sign.yml")
+                    for key,value in (("GITHUB_REF","refs/heads/feature"),("GITHUB_SHA","0"*40),("GITHUB_WORKSPACE",str(original)),
+                                      ("GITHUB_WORKFLOW_REF","attacker/workflow"),("GITHUB_EVENT_NAME","push")):
+                        with patch.dict(os.environ,{key:value}):
+                            with self.assertRaises(RuntimeError):
+                                sign.assert_trusted_checkout("linux-rpm-sign.yml")
+            finally:
+                os.chdir(original)
+
     def test_actual_signed_rpm_and_checksum(self):
         with tempfile.TemporaryDirectory(prefix="duya-test-signer-") as path:
             w=pathlib.Path(path)
@@ -80,6 +109,15 @@ echo empty > %{buildroot}/usr/share/duya-sign-test/marker
                         sign.safe_sign(p,candidate,w/"wrong-primary",w/"wrong-primary-home",primary,pw.read_text().rstrip("\n"),sub)
                     self.assertEqual(set(x.name for x in out.iterdir()),{candidate.name,"SHA256SUMS.signed","SHA256SUMS.signed.asc","DUYA-RPM-GPG-KEY.asc","signing-receipt.json"})
                     subprocess.run(["sha256sum","-c","SHA256SUMS.signed"],cwd=out,check=True)
+                    healthwork=w/"healthwork";healthwork.mkdir()
+                    healthout=w/"healthout"
+                    key_health.health(healthout,healthwork,fpr,sub,subkey,pw.read_text().rstrip("\n"),"a"*40,"123","1")
+                    self.assertEqual(set(x.name for x in healthout.iterdir()),{"key-health.txt","key-health.txt.asc","DUYA-RPM-GPG-KEY.asc","key-health-receipt.json"})
+                    self.assertIn("NOT A RELEASE",(healthout/"key-health.txt").read_text())
+                    receipt=json.loads((healthout/"key-health-receipt.json").read_text())
+                    self.assertEqual(receipt["primaryFingerprint"],fpr)
+                    self.assertEqual(receipt["signingSubkeyFingerprint"],sub)
+                    self.assertEqual(receipt["challengeSHA256"],sign.digest(healthout/"key-health.txt"))
             finally:
                 for gd in ("keyhome","signer-home","wrong-home","wrong-primary-home"):
                     subprocess.run(["gpgconf","--homedir",str(w/gd),"--kill","gpg-agent"],check=False,capture_output=True)

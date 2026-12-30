@@ -4,8 +4,9 @@ on:
     paths:
       - 'scripts/linux-signing/**'
       - '.github/workflows/linux-rpm-sign*.yml'
+      - '.github/workflows/linux-rpm-key-health.yml'
   push:
-    branches: ['fix/linux-rpm-protected-signing']
+    branches: ['fix/linux-rpm-protected-signing', 'fix/linux-rpm-release-key-rotation']
 permissions:
   contents: read
 jobs:

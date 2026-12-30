@@ -6,8 +6,8 @@ import argparse, base64, datetime, hashlib, json, os, pathlib, re, shutil, stat,
 ROOT = "lava-chen/duya"
 REPO_ID = 1206648197
 WORKFLOW = ".github/workflows/linux-rpm-candidate.yml"
-FPR = "D0368A88658B1D9BAE0447DB7A318418FC72F17A"
-KEYID = FPR[-16:].lower()
+FPR = "E3760C8F87C8FEF2F9ABD5AC2E6AA788CB9DC0A8"
+ACTIVE_SUBKEY_FPR = "345807634EF3E16000655B9D6011C101E18310A3"
 REQUIRED_STEPS = {"Pin source and build Kernel", "Build RPM candidate", "Verify RPM payload and launch it", "Run actions/upload-artifact@v4"}
 BASE = pathlib.Path.cwd() / "linux-signing-output"
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -228,6 +228,25 @@ def safe_sign(p, src, output, home, secret, passphrase, subfpr):
     subprocess.run(["gpgconf","--kill","gpg-agent"],env=env,check=False,capture_output=True)
     pw.unlink()
 
+def assert_signing_subkey_pin(subfpr):
+    need(subfpr == ACTIVE_SUBKEY_FPR and re.fullmatch("[0-9A-F]{40}",subfpr) and subfpr != FPR,
+         "Environment signing fingerprint differs from the independently reviewed active subkey pin")
+
+def assert_trusted_checkout(workflow_name):
+    sha=os.environ.get("GITHUB_SHA","")
+    workspace=os.environ.get("GITHUB_WORKSPACE","")
+    need(os.environ.get("GITHUB_REPOSITORY")==ROOT and os.environ.get("GITHUB_REF")=="refs/heads/master"
+         and os.environ.get("GITHUB_REPOSITORY_ID")==str(REPO_ID)
+         and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
+         and os.environ.get("GITHUB_WORKFLOW_REF")==ROOT+"/.github/workflows/"+workflow_name+"@refs/heads/master"
+         and HEX40.fullmatch(sha) and workspace and pathlib.Path(workspace).resolve()==pathlib.Path.cwd().resolve(),
+         "Allowed only in the exact trusted master workspace of the manually dispatched workflow")
+    # Container checkout is owned by the hosted runner user; only allow this
+    # verified workspace path, not global wildcard ownership bypass.
+    result=cmd("git","-c",f"safe.directory={pathlib.Path(workspace).resolve()}",
+               "rev-parse","--verify","HEAD^{commit}")
+    need(result.stdout.strip()==sha,"Trusted workflow checkout source SHA does not match")
+
 def main():
     parser = argparse.ArgumentParser(description="CI RPM signing candidate, never publishes.")
     parser.add_argument("mode", choices=("preflight","sign"))
@@ -243,13 +262,7 @@ def main():
     secret=os.environ.pop("DUYA_RPM_SIGNING_SUBKEY","")
     passphrase=os.environ.pop("DUYA_RPM_SIGNING_PASSPHRASE","")
     need(HEX40.fullmatch(args.sha) and HEX64.fullmatch(args.digest) and args.run>0 and args.artifact>0, "Exact source/archive digests and numeric IDs required")
-    need(os.environ.get("GITHUB_REPOSITORY")==ROOT and os.environ.get("GITHUB_REF")=="refs/heads/master"
-         and os.environ.get("GITHUB_REPOSITORY_ID")==str(REPO_ID)
-         and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
-         and os.environ.get("GITHUB_WORKFLOW_REF")==ROOT+"/.github/workflows/linux-rpm-sign.yml@refs/heads/master"
-         and HEX40.fullmatch(os.environ.get("GITHUB_SHA",""))
-         and cmd("git","rev-parse","HEAD").stdout.strip()==os.environ.get("GITHUB_SHA"),
-         "Allowed only in the exact trusted master checkout of the manually dispatched signing workflow")
+    assert_trusted_checkout("linux-rpm-sign.yml")
     os.umask(0o077)
     p = validate_ci(args.run,args.sha,args.artifact)
     need(p["archiveSHA256"]==args.digest,"GitHub ZIP digest differs from approved digest")
@@ -273,8 +286,8 @@ def main():
             return
         need(args.archive is not None, "Signer must use preflight's verified ZIP")
         need(not existing_release(p["version"]), "Version already has RPM attached to a release; refuse signing/replacement")
-        need(re.fullmatch("[0-9A-F]{40}",subfpr) and subfpr!=FPR and secret and passphrase and "\n" not in passphrase,
-             "Missing signing-only subkey fingerprint/key/passphrase")
+        assert_signing_subkey_pin(subfpr)
+        need(secret and passphrase and "\n" not in passphrase, "Missing signing-only subkey or passphrase")
         stage=work/"signed"
         try:
             safe_sign(p,src,stage,work/"gnupg",secret,passphrase,subfpr)

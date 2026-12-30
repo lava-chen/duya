@@ -1,0 +1,38 @@
+name: Linux RPM signing key health
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-rpm-sign
+  cancel-in-progress: false
+
+jobs:
+  health:
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/master'
+    environment: linux-release-signing
+    runs-on: ubuntu-24.04
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
+    timeout-minutes: 10
+    steps:
+      - run: dnf -y install python3 gnupg2 git tar gzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Sign and verify fixed non-release key-health challenge
+        env:
+          DUYA_RPM_SIGNING_SUBKEY_FPR: ${{ vars.DUYA_RPM_SIGNING_SUBKEY_FPR }}
+          DUYA_RPM_SIGNING_SUBKEY: ${{ secrets.DUYA_RPM_SIGNING_SUBKEY }}
+          DUYA_RPM_SIGNING_PASSPHRASE: ${{ secrets.DUYA_RPM_SIGNING_PASSPHRASE }}
+        run: python3 scripts/linux-signing/key_health.py --out key-health
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-rpm-key-health-${{ github.run_id }}-${{ github.run_attempt }}
+          path: key-health/
+          if-no-files-found: error
+          retention-days: 14
