@@ -33,7 +33,12 @@ try {
     if(!watch.ok)throw new Error("watch not admitted");
     const start=await call("channels.send",{actor_id,priority:"normal",idempotency_key:"fixture-start",payload:{question:"fixture request"}});
     if(!start.ok)throw new Error("message not admitted");
-    const output=await Promise.race([event,new Promise((_,reject)=>setTimeout(()=>reject(new Error("actor receipt timeout")),30000))]);
+    const output=await Promise.race([event,new Promise(resolve=>setTimeout(()=>resolve(null),30000))]);
+    if(!output){
+      const status=await call("actors.get",{actor_id});
+      const actor=status.result?.actor;
+      throw new Error(`actor journal timeout: ${JSON.stringify({status:actor?.status,epoch:actor?.lease_epoch,checkpoint:actor?.latest_cp_seq,journal:actor?.last_journal_seq})}`);
+    }
     const unwatch=await call("journal.unwatch",{subscription_id:watch.result.subscription_id});
     if(!unwatch.ok)throw new Error("unwatch not admitted");
     unlisten();

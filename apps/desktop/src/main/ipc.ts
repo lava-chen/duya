@@ -101,9 +101,10 @@ export function registerHostIpc(
       if (!win) throw new Error("No fixture owner");
       const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>[
         "systemroot","windir","temp","tmp","localappdata","appdata","userprofile",
+        "homedrive","homepath","programdata","systemdrive",
         "duya_test_owner_signed_pin","duya_test_owner_lpac_bundle","duya_test_owner_lpac_digest",
       ].includes(key.toLowerCase())));
-      const data=join(process.env.LOCALAPPDATA!,`duya-installed-lpac-${randomUUID()}`);
+      const data=join(dirname(app.getPath("userData")),`duya-installed-lpac-${randomUUID()}`);
       const child=spawn(join(process.resourcesPath,"bin","duya-kerneld.exe"),
         ["windows-owner-actor-fixture","--data-dir",data],{env,stdio:["pipe","pipe","pipe"],windowsHide:true});
       child.stderr.resume();
