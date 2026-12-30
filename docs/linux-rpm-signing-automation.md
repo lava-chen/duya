@@ -13,23 +13,44 @@ a GitHub Release.
   branches limited to `master`, required reviewer(s), disable administrator
   bypass. Review each deployment before approving; this is especially
   important if branch protection is not enabled.
-- The offline primary signing key is the existing Duya RPM key, fingerprint
-  `D0368A88658B1D9BAE0447DB7A318418FC72F17A`. Keep it on the owner's
+- The current offline cert-only primary release key was rotated on 2026-12-30:
+  `E3760C8F87C8FEF2F9ABD5AC2E6AA788CB9DC0A8`. Keep it on the owner's
   Fedora machine, backed up securely. Never export the primary secret to
-  CI; do not give CI a personal key or the primary passphrase.
+  CI; do not give CI a personal key or the primary passphrase. The legacy
+  key `D0368A88658B1D9BAE0447DB7A318418FC72F17A` remains authentic for the
+  already-published 0.1.2 RPM; its public certificate is archived at
+  `resources/keys/DUYA-RPM-GPG-KEY-0.1.2-legacy.asc`. No existing release bytes
+  or files are replaced.
 - Generate a time-limited dedicated **signing-only** GnuPG subkey bound to
   that primary; export only this subkey and its public certificate. Store a
   separately protected subkey passphrase and the subkey-only armored export
   exclusively in environment secrets `DUYA_RPM_SIGNING_PASSPHRASE` and
   `DUYA_RPM_SIGNING_SUBKEY`. Store the exact uppercase 40-digit subkey
   fingerprint in the environment variable `DUYA_RPM_SIGNING_SUBKEY_FPR`.
-  Never commit a private key or passphrase, print it in command output, or use
-  repository-wide secrets.
-- Update/distribute the public `DUYA-RPM-GPG-KEY.asc` certificate containing
-  the new subkey when the approved release is ready. Existing RPM users may
-  need to re-import that updated public certificate while retaining the
-  same trusted primary fingerprint. Never overwrite a published RPM or its
-  verification metadata.
+  The current reviewed signing-only subkey is
+  `345807634EF3E16000655B9D6011C101E18310A3` (expires 2027-12-30 UTC).
+  Both primary and active signing subkey are independently pinned in source;
+  the environment variable must match this reviewed pin. Rotation requires a
+  new reviewed source pin and updated public certificate. Never commit a private
+  key or passphrase, print it in command output, or use repository-wide secrets.
+- New release users verify the new primary and subkey fingerprints through
+  a trusted independent channel and import the new `DUYA-RPM-GPG-KEY.asc`.
+  The old key is **not** the new key: 0.1.2 users can retain the old public
+  key to verify 0.1.2, but must explicitly trust the new certificate for
+  later RPMs. Never overwrite a published RPM or its verification metadata.
+
+## Check production key access (no RPM required)
+
+After configuring or rotating the key, dispatch **Linux RPM signing key
+health** from master and manually approve the same protected environment.
+It imports and verifies the pinned primary certificate and exact signing
+subkey, signs only a fixed non-release challenge identifying the workflow
+commit/run, and verifies its signature using a separate public-only
+GnuPG home. The artifact contains the public certificate, signed challenge
+and receipt; it never builds, signs or publishes an RPM. A PASS proves
+protected signer access, not a particular release's package signature or
+native acceptance. Run the real RPM signing workflow only for an approved
+new release with its own candidate artifact.
 
 ## Release procedure
 
@@ -78,8 +99,10 @@ platform-specific signing is outside this procedure.
 `python3 scripts/linux-signing/test_sign.py` performs real signing of a tiny
 disposable RPM with a disposable key, manifest signature verification,
 payload parity, rejects wrong archive/tree, unsafe ZIP, already-signed RPM,
-wrong subkey and bundles containing the primary secret. The associated
-fixture workflow never accesses the protected signing environment.
+wrong subkey and bundles containing the primary secret, verifies the
+fixed non-release key-health challenge with a disposable signing key, and
+tests the exact GitHub master/workspace/SHA guard. The associated fixture
+workflow never accesses the protected signing environment.
 
 This is a review/approval-triggered pipeline, not a background signing
 daemon. Every release requires a selected candidate and a reviewer to
