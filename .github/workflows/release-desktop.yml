@@ -2,12 +2,42 @@ name: Release Desktop 0.1.3 assembly
 # Isolated branch only. Master continues to build normal read-only candidates.
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Read-only stage, explicitly approved draft, or explicitly approved publish
+        type: choice
+        options: [stage, draft, publish]
+        default: stage
+      approval:
+        description: Explicit approval (approve-draft-0.1.3 or approve-publish-0.1.3)
+        type: string
+        required: false
+      stage_run:
+        description: Verified assembly run ID
+        type: string
+        required: false
+      stage_artifact:
+        description: Verified assembly artifact ID
+        type: string
+        required: false
+      stage_commit:
+        description: Verified assembly workflow commit SHA
+        type: string
+        required: false
+      stage_digest:
+        description: Verified assembly ZIP SHA256 without prefix
+        type: string
+        required: false
+      acceptance_json:
+        description: Root-attested independent native Fedora signed-package acceptance JSON
+        type: string
+        required: false
 permissions:
   contents: read
   actions: read
 jobs:
   assemble:
-    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/release/desktop-0.1.3-assembly'
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/release/desktop-0.1.3-assembly' && inputs.mode == 'stage'
     runs-on: ubuntu-24.04
     container:
       image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
@@ -31,3 +61,59 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+
+  draft:
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/release/desktop-0.1.3-assembly' && github.actor == 'lava-chen' && inputs.mode == 'draft' && inputs.approval == 'approve-draft-0.1.3'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
+    timeout-minutes: 30
+    steps:
+      - name: Install trusted OS verification tools
+        run: dnf -y install python3 gh rpm gnupg2 git tar gzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact approved staged bytes and draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: draft
+          APPROVAL: ${{ inputs.approval }}
+          STAGE_RUN: ${{ inputs.stage_run }}
+          STAGE_ARTIFACT: ${{ inputs.stage_artifact }}
+          STAGE_COMMIT: ${{ inputs.stage_commit }}
+          STAGE_DIGEST: ${{ inputs.stage_digest }}
+          ACCEPTANCE_JSON: ${{ inputs.acceptance_json }}
+        run: python3 scripts/release-013/publish.py
+
+  publish:
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/release/desktop-0.1.3-assembly' && github.actor == 'lava-chen' && inputs.mode == 'publish' && inputs.approval == 'approve-publish-0.1.3'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
+    timeout-minutes: 30
+    steps:
+      - name: Install trusted OS verification tools
+        run: dnf -y install python3 gh rpm gnupg2 git tar gzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact approved staged bytes and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: publish
+          APPROVAL: ${{ inputs.approval }}
+          STAGE_RUN: ${{ inputs.stage_run }}
+          STAGE_ARTIFACT: ${{ inputs.stage_artifact }}
+          STAGE_COMMIT: ${{ inputs.stage_commit }}
+          STAGE_DIGEST: ${{ inputs.stage_digest }}
+          ACCEPTANCE_JSON: ${{ inputs.acceptance_json }}
+        run: python3 scripts/release-013/publish.py

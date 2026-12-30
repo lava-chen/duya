@@ -31,7 +31,7 @@ The RPM uses an isolated profile and does not automatically migrate data from th
 Source: [3dd75dc8](https://github.com/lava-chen/duya/commit/3dd75dc8cc7a8760c92daa9ffa018d63067e428d). Linux DEB and both native Mac architectures passed exact installer/app verification and protected Desktop startup/clean exit in [Desktop CI](https://github.com/lava-chen/duya/actions/runs/52775762474). The Linux RPM and signed manifest passed [protected signing](https://github.com/lava-chen/duya/actions/runs/52777227415).
 
 <!-- RPM_ACCEPTANCE_REQUIRED -->
- 
+
 ## 中文说明
 
 0.1.3 统一 Linux 与 macOS 桌面安装包。本次重点是安装路径隔离、RPM 自动签名及文件验证，不是新增一批 Agent 功能。
