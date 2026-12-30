@@ -51,6 +51,9 @@ jobs:
       - name: Build native diagnostic only, exact commit and architecture
         run: |
           if ($env:GITHUB_SHA -ne (git rev-parse HEAD)) { throw 'checkout mismatch' }
+          if (git status --porcelain=v1) { throw 'dirty fixture checkout' }
+          "DUYA_CANDIDATE_SHA=$env:GITHUB_SHA" >> $env:GITHUB_ENV
+          "DUYA_CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> $env:GITHUB_ENV
           node -e 'if(process.platform!=="win32"||process.arch!==process.env.QA_ARCH)process.exit(1)'
           if ($LASTEXITCODE -ne 0) { throw 'Node architecture mismatch' }
           cargo build --manifest-path kernel/Cargo.toml --locked --release --target $env:QA_TRIPLE -p kerneld --features windows-runtime-fixture --bin duya-kerneld -p kernel-local-ipc --bin duya-model-provider-bridge

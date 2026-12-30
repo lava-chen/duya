@@ -11,6 +11,7 @@ const MANIFEST_LIMIT:u64=64*1024;
 const BUNDLE_LIMIT:u64=64*1024*1024;
 const MANIFEST:&str="duya-plugin.json";
 const RECEIPT:&str="approval.json";
+const DISABLED:&str="disabled.json";
 
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
@@ -107,10 +108,13 @@ fn exact_entries(root:&WindowsInstallRoot,entry:&str,installed:bool)->io::Result
     for file in std::fs::read_dir(root.path())? {
         let file=file?;
         let name=file.file_name().into_string().map_err(|_|denied("invalid Windows Harness file name"))?;
-        if !names.insert(name)||names.len()>3 {return Err(denied("unexpected Windows Harness artifact entry"));}
+        if !names.insert(name)||names.len()>4 {return Err(denied("unexpected Windows Harness artifact entry"));}
     }
     let mut expected=BTreeSet::from([MANIFEST.to_string(),entry.to_string()]);
-    if installed{expected.insert(RECEIPT.to_string());}
+    if installed{
+        expected.insert(RECEIPT.to_string());
+        if names.contains(DISABLED){expected.insert(DISABLED.to_string());}
+    }
     if names!=expected{return Err(denied("Windows Harness requires precisely its declared single bundle and manifest"));}
     Ok(())
 }
@@ -205,8 +209,18 @@ impl<'a> WindowsHarnessStore<'a>{
     }
     fn open_record(&self,id:&str)->io::Result<(WindowsInstallRoot,Receipt)>{
         let root=WindowsInstallRoot{retained:checked_child(&self.root,&dir_name(id)?,false,false)?};
-        let receipt=load_receipt(&root)?;
+        let mut receipt=load_receipt(&root)?;
         if receipt.preview.id!=id||capture(&root,true)?.0!=receipt.preview{return Err(denied("Windows Harness approval or immutable payload changed"));}
+        // Immutable, private revocation marker. Any marker open/read error
+        // except actual nonexistence is fail-closed; no in-place replacement.
+        match root.acquire_file(Path::new(DISABLED)){
+            Ok(marker)=>{
+                check_state_file(marker.file(),marker.path())?;
+                let expected=serde_json::to_vec(&serde_json::json!({"id":id,"integrity":receipt.preview.integrity})).map_err(io::Error::other)?;
+                if read_checked(&marker,MANIFEST_LIMIT)?!=expected{return Err(denied("invalid Windows Harness revocation receipt"));}
+                receipt.enabled=false;
+            },Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e),
+        }
         Ok((root,receipt))
     }
     pub fn open_approved(&self,id:&str)->io::Result<WindowsApprovedHarness>{
@@ -218,15 +232,14 @@ impl<'a> WindowsHarnessStore<'a>{
     /// revoke the exact active Actor and await OS exit before claiming stop.
     /// Re-enable requires a new explicit approval/import policy (not here).
     pub fn disable(&self,id:&str)->io::Result<()> {
-        let (root,mut receipt)=self.open_record(id)?;
+        let (root,receipt)=self.open_record(id)?;
         if !receipt.enabled{return Ok(());}
-        receipt.enabled=false;
-        let temp="approval-disabled.tmp";
-        write_new(&root.retained,temp,&serde_json::to_vec(&receipt).map_err(io::Error::other)?)?;
-        let src=root_child_wide(&root.path().join(temp))?;
-        let dest=root_child_wide(&root.path().join(RECEIPT))?;
-        if unsafe{MoveFileExW(src.as_ptr(),dest.as_ptr(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)}==0 {return Err(io::Error::last_os_error());}
-        if load_receipt(&root)?.enabled{return Err(denied("Windows Harness disable receipt not published"));}
+        // Append-only revocation marker is durable and avoids opening a
+        // retained directory for delete/write sharing. A partial marker
+        // disables rather than restoring an invalid approval.
+        let marker=serde_json::to_vec(&serde_json::json!({"id":id,"integrity":receipt.preview.integrity})).map_err(io::Error::other)?;
+        write_new(&root.retained,DISABLED,&marker)?;
+        if self.open_record(id)?.1.enabled{return Err(denied("Windows Harness disable receipt not published"));}
         Ok(())
     }
 }
