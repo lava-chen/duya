@@ -7,6 +7,14 @@ const api: DuyaHostApi = {
     restart: () => ipcRenderer.invoke(ipc.restart),
     ownerExchange: (session, frame) => ipcRenderer.invoke(ipc.ownerExchange, session, frame),
     ownerClose: session => ipcRenderer.invoke(ipc.ownerClose, session),
+    ownerPush: (session,onFrame) => {
+      const listener = (_event:unknown, token:unknown, frame:unknown) => {
+        if(token===session&&frame&&typeof frame==="object"&&"frame" in frame&&frame.frame==="push")
+          onFrame(frame as Parameters<typeof onFrame>[0]);
+      };
+      ipcRenderer.on(ipc.ownerPush,listener);
+      return ()=>{ipcRenderer.removeListener(ipc.ownerPush,listener);};
+    },
   },
   pluginService: (id, operation, payload) => ipcRenderer.invoke(ipc.pluginService, id, operation, payload),
   protectedSession: input => ipcRenderer.invoke(ipc.protectedSession, input),

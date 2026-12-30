@@ -289,3 +289,12 @@ admitted. The ordinary native owner endpoint and normal Windows Serve
 continue to reject actor authority. The actual Client SDK verifies a
 correlated journal receipt from the real scheduler and Harness SDK before
 claiming an end-to-end fixture pass.
+
+Main's default Windows owner binding remains health-only. A separate trusted
+Main diagnostic binding routes only the fixed fixture actor's status, one
+message, and exact journal watch. Main retains the generation and watch
+handle; renderer navigation revokes the old generation and cancels receipt
+delivery. The preload API filters pushes by session, and the renderer adapter
+rejects unknown/late subscription IDs. This is tested with the actual native
+owner SDK process and the real Main/renderer adapter; it is not a claim that
+the installed Electron UI launches normal product sessions.

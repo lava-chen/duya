@@ -66,6 +66,7 @@ export interface DuyaHostApi {
     restart(): Promise<DesktopKernelEndpoint>;
     ownerExchange?(session: string, frame: WireFrame): Promise<WireFrame>;
     ownerClose?(session: string): Promise<void>;
+    ownerPush?(session:string,onFrame:(frame:WireFrame)=>void):()=>void;
   };
   pluginService(id: string, operation: string, payload?: unknown): Promise<unknown>;
   protectedSession(input: CreateSessionInput): Promise<Awaited<ReturnType<SessionPort["createSession"]>> | null>;
@@ -106,7 +107,7 @@ export const ipc = {
   installedAppOpen: "installed-app:open", installedAppOp: "installed-app:op",
   harnessList: "harnesses:list", harnessInstall: "harnesses:installWithDialog", harnessMutate: "harnesses:mutate",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
-  ownerExchange: "kernel:ownerExchange", ownerClose: "kernel:ownerClose",
+  ownerExchange: "kernel:ownerExchange", ownerClose: "kernel:ownerClose", ownerPush:"kernel:ownerPush",
   modelCatalog: "models:catalog", modelCapabilities: "models:capabilities", modelEnabled: "models:enabled", modelActivate: "models:activate",
   marketplaceSkillMounts: "marketplace:skillMounts",
   harnessesInspect: "harnesses:inspect", harnessesInstall: "harnesses:install",

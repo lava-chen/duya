@@ -84,3 +84,52 @@ it.skipIf(process.platform !== "win32" || !nativePreflight)(
     }
   }, 45000,
 );
+
+
+const nativeActorFixture=process.env.DUYA_NATIVE_OWNER_ACTOR_FIXTURE;
+it.skipIf(process.platform!=="win32"||!nativeActorFixture)(
+  "native Windows owner scheduler reaches Main registry and renderer journal adapter",async()=>{
+    const {spawn}=await import("node:child_process");
+    const {connectOwnedStdioPreflight}=await import("@duya-ai/client-sdk");
+    const root=await mkdtemp(join(process.env.LOCALAPPDATA!,"duya-desktop-actor-"));
+    const registry=createWindowsOwnerIpcController();
+    const owner={};
+    const child=spawn(nativeActorFixture!,["windows-owner-actor-fixture","--data-dir",join(root,"fresh state")],
+      {stdio:["pipe","pipe","pipe"],windowsHide:true});
+    child.stderr.resume();
+    const actor_id="windows-owner-fixture-echo";
+    try{
+      const native=await connectOwnedStdioPreflight(child);
+      let listener:((frame:import("@duya-ai/protocol").WireFrame)=>void)|undefined;
+      const endpoint=await registry.bindActorFixture(owner,native,(session,frame)=>{
+        if(session===endpoint.ownerSession)listener?.(frame);
+      });
+      const renderer=await connectOwnerIpcClient({
+        getEndpoint:async()=>endpoint,restart:async()=>endpoint,
+        ownerExchange:(session,frame)=>registry.exchange(owner,session,frame),
+        ownerClose:async session=>registry.close(owner,session),
+        ownerPush:(session,callback)=>{
+          expect(session).toBe(endpoint.ownerSession);
+          listener=callback;
+          return ()=>{listener=undefined;};
+        },
+      },endpoint);
+      await expect(renderer.call("actors.get",{actor_id:"wrong"})).rejects.toMatchObject({code:"CAPABILITY_DENIED"});
+      let received!: (event:import("@duya-ai/protocol").JournalEvent)=>void;
+      const event=new Promise<import("@duya-ai/protocol").JournalEvent>(resolve=>{received=resolve;});
+      const watch=await renderer.journal.watch({actor_id,from_seq:0},{onEvent:item=>{
+        if(item.event_type==="fixture.echo")received(item);
+      }});
+      await renderer.call("channels.send",{actor_id,priority:"normal",idempotency_key:"fixture-start",payload:{question:"fixture request"}});
+      expect((await event).payload).toEqual({answer:"echo: fixture request"});
+      await watch.unwatch();
+      registry.ownerChanged(owner);
+      await expect(renderer.health()).rejects.toThrow();
+      renderer.close();
+    }finally{
+      registry.revoke();
+      if(child.exitCode===null)child.kill();
+      await rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:100});
+    }
+  },45000,
+);

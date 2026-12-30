@@ -87,6 +87,8 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           $env:DUYA_NATIVE_OWNER_PREFLIGHT = Join-Path $PWD 'kernel/target/${{ matrix.triple }}/debug/duya-kerneld.exe'
+          $env:DUYA_NATIVE_OWNER_ACTOR_FIXTURE = $env:DUYA_NATIVE_OWNER_PREFLIGHT
+          $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
           npx --no-install vitest run apps/desktop/src/main/windows-owner-ipc.test.ts
 
       - name: Build actual private worker and exercise controlled SSE through native authenticated pipe

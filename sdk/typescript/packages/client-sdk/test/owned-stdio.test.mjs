@@ -99,7 +99,7 @@ test("Windows actual owner SDK delivers one scheduled Echo and correlated journa
   const actor_id="windows-owner-fixture-echo";
   assert.deepEqual((await client.health()).capabilities,[]);
   await assert.rejects(client.call("actors.get",{actor_id:"other"}), e=>e.code==="CAPABILITY_DENIED");
-  await assert.rejects(client.call("journal.watch",{actor_id,from_seq:0,include_children:true}),e=>e.code==="CAPABILITY_DENIED");
+  await assert.rejects(client.call("journal.watch",{actor_id,from_seq:0,include_children:true}),/only bounded exact actor watches/i);
   await assert.rejects(client.call("actors.spawn",{}),e=>e.code==="CAPABILITY_DENIED");
   await assert.rejects(client.call("channels.send",{actor_id,priority:"normal",idempotency_key:"other",payload:{question:"fixture request"}}),e=>e.code==="CAPABILITY_DENIED");
   const events=[];
