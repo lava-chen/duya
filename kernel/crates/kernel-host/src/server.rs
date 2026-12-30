@@ -775,20 +775,22 @@ async fn run_windows_owned_actor_preflight(
 /// The selected, native LPAC+registryRead diagnostic generation uses the
 /// same authenticated actor lease and kernel-owned RPC dispatcher as the
 /// actual Harness SDK. No direct Command, model discovery, or extra grants.
-#[cfg(all(windows,feature="windows-runtime-fixture"))]
-pub async fn run_windows_lpac_harness_preflight(
+#[cfg(windows)]
+pub(crate) async fn run_windows_lpac_harness_preflight(
     host:Arc<KernelHost>,
     stage:Arc<kernel_environment::trusted_config::WindowsLpacStage>,
     broker:Arc<kernel_environment::trusted_config::PrivateConsoleProof>,
     actor_id:String, lease_token:String, expected_epoch:LeaseEpoch,
     shutdown:CancellationToken,bound_model:Option<String>,
+    gate:Arc<crate::host::WindowsLaunchGate>,
+    approval:Option<Arc<kernel_environment::trusted_config::WindowsApprovedHarness>>,
 )->std::io::Result<std::process::ExitStatus>{
     struct ClaimGuard{host:Arc<KernelHost>,actor_id:String,epoch:LeaseEpoch}
     impl Drop for ClaimGuard{
         fn drop(&mut self){
             let _=self.host.storage.handle_crash(kernel_core::HandleCrashParams{
                 actor_id:self.actor_id.clone(),expected_epoch:self.epoch,
-                reason:"lpac_harness_fixture_ended".into(),now_ms:KernelHost::now_ms(),
+                reason:"lpac_harness_generation_ended".into(),now_ms:KernelHost::now_ms(),
             });
         }
     }
@@ -798,7 +800,14 @@ pub async fn run_windows_lpac_harness_preflight(
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"no exact host-owned Windows model"));
         }
     }
-    let mut child=stage.launch(&broker,&actor_id,&lease_token)?;
+    let mut child=gate.launch(||{
+        if shutdown.is_cancelled(){return Err(std::io::Error::other("Windows actor stopped before launch"));}
+        if let Some(approved)=&approval{
+            approved.verify_enabled()?;
+            if approved.preview().entry_sha256!=stage.bundle_digest(){return Err(std::io::Error::other("Windows stage approval mismatch"));}
+        } else if !cfg!(feature="windows-runtime-fixture"){return Err(std::io::Error::other("Windows actor approval missing"));}
+        stage.launch(&broker,&actor_id,&lease_token)
+    })?;
     let (write,read,mut error)=child.take_pipes()?;
     let connection_shutdown=shutdown.child_token();
     let _connection_guard=connection_shutdown.clone().drop_guard();

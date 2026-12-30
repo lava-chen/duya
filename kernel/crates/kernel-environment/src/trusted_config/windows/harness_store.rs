@@ -247,6 +247,18 @@ impl<'a> WindowsHarnessStore<'a>{
 pub struct WindowsApprovedHarness{root:WindowsInstallRoot,preview:WindowsHarnessPreview}
 impl WindowsApprovedHarness{
     pub fn preview(&self)->&WindowsHarnessPreview{&self.preview}
+    /// Revalidate the durable receipt and exact artifact at every admission
+    /// and wake, not just when the artifact was originally imported.
+    pub fn verify_enabled(&self)->io::Result<()> {
+        let receipt=load_receipt(&self.root)?;
+        if !receipt.enabled||receipt.preview!=self.preview||capture(&self.root,true)?.0!=self.preview {
+            return Err(denied("Windows approval changed or disabled"));
+        }
+        match self.root.acquire_file(Path::new(DISABLED)) {
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),
+            _=>Err(denied("Windows Harness revocation marker present or inaccessible")),
+        }
+    }
     /// Exact retained approved bytes. Stage still requires a separately
     /// approved publisher's Node image and trusted LPAC broker admission.
     pub fn entry(&self)->io::Result<WindowsInstallFile<'_>>{

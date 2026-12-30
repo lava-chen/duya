@@ -149,23 +149,45 @@ fn is_warm_pool_opted_in(spec: &HarnessSpec) -> bool {
 #[cfg(windows)]
 fn is_warm_pool_opted_in(_spec: &HarnessSpec) -> bool { false }
 
-#[cfg(all(windows, feature = "windows-runtime-fixture"))]
+#[cfg(windows)]
 #[derive(Clone)]
-struct WindowsDiagnosticActor {
-    launch: WindowsDiagnosticLaunch,
+struct WindowsActorAdmission {
+    launch: WindowsActorLaunch,
     model_resource: Option<String>,
+    gate: Arc<WindowsLaunchGate>,
 }
-#[cfg(all(windows, feature = "windows-runtime-fixture"))]
+#[cfg(windows)]
 #[derive(Clone)]
-enum WindowsDiagnosticLaunch {
-    // Historical fixtures only, never a selected product profile.
+enum WindowsActorLaunch {
+    // Historical fixtures only, never in the default product build.
+    #[cfg(feature = "windows-runtime-fixture")]
     Direct(Arc<dyn Fn() -> Command + Send + Sync>),
     Lpac {
         stage: Arc<kernel_environment::trusted_config::WindowsLpacStage>,
         broker: Arc<kernel_environment::trusted_config::PrivateConsoleProof>,
+        approval: Option<Arc<kernel_environment::trusted_config::WindowsApprovedHarness>>,
     },
 }
-
+#[cfg(windows)]
+pub(crate) struct WindowsLaunchGate {
+    revoked: std::sync::Mutex<bool>,
+    stop: CancellationToken,
+}
+#[cfg(windows)]
+impl WindowsLaunchGate {
+    fn new()->Self {Self{revoked:std::sync::Mutex::new(false),stop:CancellationToken::new()}}
+    pub(crate) fn launch<T>(&self, start:impl FnOnce()->std::io::Result<T>)->std::io::Result<T>{
+        let revoked=self.revoked.lock().map_err(|_|std::io::Error::other("Windows launch gate poisoned"))?;
+        if *revoked||self.stop.is_cancelled(){return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Windows launch revoked"));}
+        // Revocation and creating the restricted process are ordered. An
+        // already-created process is cancelled; none starts after revocation.
+        start()
+    }
+    fn revoke(&self){
+        if let Ok(mut revoked)=self.revoked.lock(){*revoked=true;}
+        self.stop.cancel();
+    }
+}
 pub struct KernelHost {
     pub config: KernelHostConfig,
     pub storage: Arc<dyn KernelStorage>,
@@ -174,9 +196,11 @@ pub struct KernelHost {
     pub compile_opts: CompileOptions,
     pub active: DashMap<ActorId, Arc<ActiveActorHandle>>,
     actor_processes: DashMap<ActorId, (LeaseEpoch, CancellationToken)>,
-    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-    windows_diagnostic_actors: DashMap<ActorId, WindowsDiagnosticActor>,
-    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+    #[cfg(windows)]
+    windows_admitted_actors: DashMap<ActorId, WindowsActorAdmission>,
+    #[cfg(windows)]
+    windows_revoked_harnesses: DashSet<String>,
+    #[cfg(windows)]
     windows_lpac_slot: Arc<tokio::sync::Mutex<()>>,
     background_processes: DashMap<String, BackgroundProcess>,
     background_shutdown: CancellationToken,
@@ -222,9 +246,11 @@ impl KernelHost {
             compile_opts,
             active: DashMap::new(),
             actor_processes: DashMap::new(),
-            #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-            windows_diagnostic_actors: DashMap::new(),
-            #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+            #[cfg(windows)]
+            windows_admitted_actors: DashMap::new(),
+            #[cfg(windows)]
+            windows_revoked_harnesses: DashSet::new(),
+            #[cfg(windows)]
             windows_lpac_slot: Arc::new(tokio::sync::Mutex::new(())),
             background_processes: DashMap::new(),
             background_shutdown: CancellationToken::new(),
@@ -873,7 +899,7 @@ impl KernelHost {
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => {
-                        #[cfg(all(windows, feature = "windows-runtime-fixture"))]
+                        #[cfg(windows)]
                         for entry in host.actor_processes.iter() { entry.value().1.cancel(); }
                         host.shutdown_warm_pool().await;
                         break;
@@ -980,139 +1006,146 @@ impl KernelHost {
         }
     }
 
-    /// Windows product wake deliberately remains unavailable. Never use an
-    /// unverified Command, Unix socket, warm pool or Linux sandbox on Windows.
-    #[cfg(all(windows, not(feature = "windows-runtime-fixture")))]
-    pub async fn try_wake_actor(self: &Arc<Self>, _actor_id: &str) {}
-
-    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-    fn windows_fixture_scope_valid(&self, actor: &duya_protocol::ActorRecord, model_resource: Option<&str>) -> bool {
-        if !actor.mounts.is_empty() || actor.environment.is_some()
-            || !matches!(&actor.harness_spec, HarnessSpec::Template { name } if name == "windows-owned-fixture")
-        {
-            return false;
-        }
-        self.storage.list_grants(&actor.actor_id).is_ok_and(|grants| {
-            grants.iter().all(|grant| model_resource.is_some_and(|resource|
-                grant.resource_pattern == resource && grant.actions.len() == 1 && grant.actions[0] == "complete"
-                && grant.policy == GrantPolicy::Allow
-            ))
+    #[cfg(windows)]
+    fn windows_scope_valid(&self, actor:&duya_protocol::ActorRecord, admission:&WindowsActorAdmission)->bool {
+        if !actor.mounts.is_empty()||actor.environment.is_some()||admission.gate.stop.is_cancelled(){return false;}
+        let Some(approval)=(match &admission.launch {
+            WindowsActorLaunch::Lpac{approval,..}=>approval.as_ref(),
+            #[cfg(feature="windows-runtime-fixture")]
+            WindowsActorLaunch::Direct(_)=>None,
+        }) else {
+            #[cfg(feature="windows-runtime-fixture")]
+            {return matches!(&actor.harness_spec,HarnessSpec::Template{name} if name=="windows-owned-fixture")&&
+                self.storage.list_grants(&actor.actor_id).is_ok_and(|grants|grants.iter().all(|grant|admission.model_resource.as_ref().is_some_and(|resource|
+                    grant.resource_pattern==*resource&&grant.actions.len()==1&&grant.actions[0]=="complete"&&grant.policy==GrantPolicy::Allow)))}
+            #[cfg(not(feature="windows-runtime-fixture"))]
+            {return false;}
+        };
+        let p=approval.preview();
+        if self.windows_revoked_harnesses.contains(&p.id)||actor.parent_actor_id.is_some()||!matches!(&actor.harness_spec,HarnessSpec::Template{name} if name==&p.harness_name)||
+            actor.metadata.get("windows_harness_id").and_then(|v|v.as_str())!=Some(p.id.as_str())||
+            actor.metadata.get("windows_harness_integrity").and_then(|v|v.as_str())!=Some(p.integrity.as_str())||
+            admission.model_resource.is_some()&&!p.requests_default_model {return false;}
+        self.storage.list_grants(&actor.actor_id).is_ok_and(|grants|match &admission.model_resource{
+            None=>grants.is_empty(),
+            Some(resource)=>grants.len()==1&&grants[0].resource_pattern==*resource&&grants[0].actions.len()==1&&grants[0].actions[0]=="complete"&&
+                grants[0].policy==GrantPolicy::Allow&&grants[0].revoked_at_ms.is_none()&&
+                grants[0].expires_at_ms.is_none_or(|expiry|expiry>Self::now_ms())&&grants[0].constraints==duya_protocol::GrantConstraints::default(),
         })
     }
 
-    /// Explicitly compiled native-CI fixture admission, not a public RPC or
-    /// normal Windows product launch. The trusted embedding code selects the
-    /// exact actor and command; no persisted arbitrary command is executed.
-    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-    pub async fn admit_windows_diagnostic_actor(
-        &self,
-        actor_id: &str,
-        model_resource: Option<String>,
-        launch: Arc<dyn Fn() -> Command + Send + Sync>,
-    ) -> Result<(), KernelError> {
-        self.admit_windows_fixture(actor_id,model_resource,WindowsDiagnosticLaunch::Direct(launch)).await
-    }
-    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-    pub async fn admit_windows_lpac_diagnostic_actor(
-        &self, actor_id:&str, model_resource:Option<String>,
+    /// Trusted native embedding only. The caller must separately verify the
+    /// signed installed Node and obtain user approval for an exact model
+    /// session; no wire command can supply a stage, program, argv or grant.
+    /// Product Serve is still gated until this is wired to its real owner UI.
+    #[cfg(windows)]
+    pub async fn admit_windows_scoped_actor(&self,actor_id:&str,model_resource:Option<String>,
+        approval:Arc<kernel_environment::trusted_config::WindowsApprovedHarness>,
         stage:Arc<kernel_environment::trusted_config::WindowsLpacStage>,
         broker:Arc<kernel_environment::trusted_config::PrivateConsoleProof>,
     )->Result<(),KernelError>{
-        self.admit_windows_fixture(actor_id,model_resource,WindowsDiagnosticLaunch::Lpac{stage,broker}).await
+        if approval.verify_enabled().is_err()||approval.preview().entry_sha256!=stage.bundle_digest(){
+            return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows approved artifact or staged digest invalid"));
+        }
+        let id=approval.preview().id.clone();
+        self.admit_windows_actor(actor_id,model_resource,WindowsActorLaunch::Lpac{stage,broker,approval:Some(approval)}).await?;
+        if self.windows_revoked_harnesses.contains(&id){
+            self.revoke_windows_scoped_harness(&id);
+            return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows Harness revoked during admission"));
+        }
+        Ok(())
     }
-    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-    async fn admit_windows_fixture(&self, actor_id:&str,model_resource:Option<String>,launch:WindowsDiagnosticLaunch)->Result<(),KernelError>{
-        let actor = self.storage.get_actor(actor_id)?.ok_or_else(|| KernelError::new(
-            KernelErrorCode::ActorNotFound,"Windows fixture actor missing",
-        ))?;
-        if !self.windows_fixture_scope_valid(&actor, model_resource.as_deref())
-            || !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked)
-        {
-            return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows fixture actor scope invalid"));
-        }
-        if let Some(resource)=&model_resource
-            && self.drivers.providers.find_descriptor(resource,"complete").await.is_none()
-        {
-            return Err(KernelError::new(KernelErrorCode::ResourceNotFound,"Windows fixture model not installed"));
-        }
-        use dashmap::mapref::entry::Entry;
-        match self.windows_diagnostic_actors.entry(actor_id.to_string()) {
-            Entry::Occupied(_) => Err(KernelError::new(KernelErrorCode::ProviderConflict,"Windows fixture actor already admitted")),
-            Entry::Vacant(entry) => {
-                entry.insert(WindowsDiagnosticActor {launch,model_resource});
-                Ok(())
-            }
+
+    /// Native owner must revoke before persisting disable and await actual
+    /// generation exit separately before claiming the process stopped.
+    #[cfg(windows)]
+    pub fn revoke_windows_scoped_harness(&self,id:&str){
+        self.windows_revoked_harnesses.insert(id.to_string());
+        let admissions:Vec<_>=self.windows_admitted_actors.iter().filter_map(|entry|match &entry.launch{
+            WindowsActorLaunch::Lpac{approval:Some(approval),..} if approval.preview().id==id=>Some((entry.key().clone(),entry.gate.clone())),
+            _=>None,
+        }).collect();
+        for (actor,gate) in admissions {
+            gate.revoke();
+            self.windows_admitted_actors.remove_if(&actor,|_,current|Arc::ptr_eq(&current.gate,&gate));
         }
     }
 
-    #[cfg(all(windows, feature = "windows-runtime-fixture"))]
-    pub fn try_wake_actor<'a>(self: &'a Arc<Self>, actor_id: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output=()> + Send + 'a>> {
-        // Explicit future type breaks the recursive scheduler → actor RPC →
-        // post-admit wake Send-inference cycle.
-        Box::pin(async move {
-        if self.active.contains_key(actor_id) || self.actor_processes.contains_key(actor_id) {
-            return;
+    #[cfg(all(windows,feature="windows-runtime-fixture"))]
+    pub async fn admit_windows_diagnostic_actor(&self,actor_id:&str,model_resource:Option<String>,launch:Arc<dyn Fn()->Command+Send+Sync>)->Result<(),KernelError>{
+        self.admit_windows_actor(actor_id,model_resource,WindowsActorLaunch::Direct(launch)).await
+    }
+    #[cfg(all(windows,feature="windows-runtime-fixture"))]
+    pub async fn admit_windows_lpac_diagnostic_actor(&self,actor_id:&str,model_resource:Option<String>,
+        stage:Arc<kernel_environment::trusted_config::WindowsLpacStage>,broker:Arc<kernel_environment::trusted_config::PrivateConsoleProof>)->Result<(),KernelError>{
+        self.admit_windows_actor(actor_id,model_resource,WindowsActorLaunch::Lpac{stage,broker,approval:None}).await
+    }
+    #[cfg(windows)]
+    async fn admit_windows_actor(&self,actor_id:&str,model_resource:Option<String>,launch:WindowsActorLaunch)->Result<(),KernelError>{
+        let actor=self.storage.get_actor(actor_id)?.ok_or_else(||KernelError::new(KernelErrorCode::ActorNotFound,"Windows actor missing"))?;
+        let admission=WindowsActorAdmission{launch,model_resource,gate:Arc::new(WindowsLaunchGate::new())};
+        if !self.windows_scope_valid(&actor,&admission)||!matches!(actor.status,ActorStatus::Created|ActorStatus::Parked){
+            return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows actor scope invalid"));
         }
-        let Some(fixture)=self.windows_diagnostic_actors.get(actor_id).map(|v|v.value().clone()) else {return};
-        // Acquire the single private-console slot before claiming a lease;
-        // a queued actor may not consume its lease while waiting for the
-        // current owned child to leave the console and terminate.
-        let lpac_slot=if matches!(&fixture.launch,WindowsDiagnosticLaunch::Lpac{..}){
+        if let Some(resource)=&admission.model_resource&&self.drivers.providers.find_descriptor(resource,"complete").await.is_none(){
+            return Err(KernelError::new(KernelErrorCode::ResourceNotFound,"Windows exact model not installed"));
+        }
+        use dashmap::mapref::entry::Entry;
+        match self.windows_admitted_actors.entry(actor_id.to_string()){
+            Entry::Occupied(_)=>Err(KernelError::new(KernelErrorCode::ProviderConflict,"Windows actor already admitted")),
+            Entry::Vacant(entry)=>{entry.insert(admission);Ok(())}
+        }
+    }
+
+    /// On Windows only explicitly admitted actors can wake. The default
+    /// daemon does not have an admission caller; never run persisted commands.
+    #[cfg(windows)]
+    pub fn try_wake_actor<'a>(self:&'a Arc<Self>,actor_id:&'a str)->std::pin::Pin<Box<dyn std::future::Future<Output=()>+Send+'a>>{
+        Box::pin(async move {
+        if self.active.contains_key(actor_id)||self.actor_processes.contains_key(actor_id){return;}
+        let Some(admission)=self.windows_admitted_actors.get(actor_id).map(|v|v.value().clone()) else{return};
+        let lpac_slot=if matches!(&admission.launch,WindowsActorLaunch::Lpac{..}){
             match self.windows_lpac_slot.clone().try_lock_owned(){Ok(guard)=>Some(guard),Err(_)=>return}
         }else{None};
         let aid=actor_id.to_string();
         let Ok(Ok(Some(actor)))=self.run_db(move|s|s.get_actor(&aid)).await else{return};
-        if !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked) || actor.pause_requested || actor.kill_requested
-            || !self.windows_fixture_scope_valid(&actor,fixture.model_resource.as_deref())
-        {return;}
+        if !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked)||actor.pause_requested||actor.kill_requested||!self.windows_scope_valid(&actor,&admission){return;}
+        if let WindowsActorLaunch::Lpac{approval:Some(approval),..}=&admission.launch{
+            let proof=approval.clone();
+            if !tokio::task::spawn_blocking(move||proof.verify_enabled().is_ok()).await.unwrap_or(false){return;}
+        }
         let token=format!("lt_{}_{}",Ulid::new(),Ulid::new());
-        let hash=sha256_hex(token.as_bytes());
-        let aid=actor_id.to_string();
-        let ttl_ms=self.config.lease_ttl_ms;
-        let now=Self::now_ms();
-        let Ok(Ok(claim))=self.run_db(move |s|s.claim_lease(ClaimLeaseParams {
-            actor_id:aid,lease_token_hash:hash,ttl_ms,now_ms:now,
-        })).await else{return};
+        let hash=sha256_hex(token.as_bytes());let aid=actor_id.to_string();let ttl_ms=self.config.lease_ttl_ms;let now=Self::now_ms();
+        let Ok(Ok(claim))=self.run_db(move|s|s.claim_lease(ClaimLeaseParams{actor_id:aid,lease_token_hash:hash,ttl_ms,now_ms:now})).await else{return};
         self.publish_new_journal_events(actor_id);
-        let stop=CancellationToken::new();
+        let stop=admission.gate.stop.child_token();
         self.actor_processes.insert(actor_id.to_string(),(claim.epoch,stop.clone()));
         let check=actor_id.to_string();
-        let valid=self.run_db(move|s|s.get_actor(&check)).await.is_ok_and(|r|r.is_ok_and(|a|a.is_some_and(|a|
-            a.status==ActorStatus::Starting && a.lease_epoch==claim.epoch
-        )));
-        if !valid {
-            self.actor_processes.remove_if(actor_id,|_,(epoch,_)|*epoch==claim.epoch);
-            return;
-        }
-        let host=self.clone();
-        let actor_id=actor_id.to_string();
-        tokio::spawn(async move {
+        let valid=self.run_db(move|s|s.get_actor(&check)).await.is_ok_and(|r|r.is_ok_and(|a|a.is_some_and(|a|a.status==ActorStatus::Starting&&a.lease_epoch==claim.epoch)));
+        if !valid{self.actor_processes.remove_if(actor_id,|_,(epoch,_)|*epoch==claim.epoch);return;}
+        let host=self.clone();let actor_id=actor_id.to_string();
+        tokio::spawn(async move{
             let _lpac_slot=lpac_slot;
-            let result=match fixture.launch{
-                WindowsDiagnosticLaunch::Direct(make_command)=>{
+            let gate=admission.gate.clone();
+            let result=match admission.launch{
+                #[cfg(feature="windows-runtime-fixture")]
+                WindowsActorLaunch::Direct(make_command)=>{
                     let command=make_command();
-                    match fixture.model_resource {
-                        Some(resource)=>crate::server::run_windows_owned_model_harness_preflight(
-                            host.clone(),command,actor_id.clone(),token,claim.epoch,stop,resource,
-                        ).await,
-                        None=>crate::server::run_windows_owned_harness_preflight(
-                            host.clone(),command,actor_id.clone(),token,claim.epoch,stop,
-                        ).await,
+                    match admission.model_resource {
+                        Some(resource)=>crate::server::run_windows_owned_model_harness_preflight(host.clone(),command,actor_id.clone(),token,claim.epoch,stop,resource).await,
+                        None=>crate::server::run_windows_owned_harness_preflight(host.clone(),command,actor_id.clone(),token,claim.epoch,stop).await,
                     }
-                }
-                WindowsDiagnosticLaunch::Lpac{stage,broker}=>crate::server::run_windows_lpac_harness_preflight(
-                    host.clone(),stage,broker,actor_id.clone(),token,claim.epoch,stop,fixture.model_resource,
-                ).await,
+                },
+                WindowsActorLaunch::Lpac{stage,broker,approval}=>crate::server::run_windows_lpac_harness_preflight(host.clone(),stage,broker,actor_id.clone(),token,claim.epoch,stop,admission.model_resource,gate.clone(),approval).await,
             };
             host.actor_processes.remove_if(&actor_id,|_,(epoch,_)|*epoch==claim.epoch);
-            // If launch admission fails before the private helper takes its
-            // exact claim guard, reconcile here too (idempotent exact epoch).
             let aid=actor_id.clone();
-            let _=host.run_db(move|s|s.handle_crash(HandleCrashParams {
-                actor_id:aid, expected_epoch:claim.epoch,reason:"windows_fixture_generation_ended".into(),now_ms:Self::now_ms(),
-            })).await;
+            let _=host.run_db(move|s|s.handle_crash(HandleCrashParams{actor_id:aid,expected_epoch:claim.epoch,reason:"windows_native_generation_ended".into(),now_ms:Self::now_ms()})).await;
             host.publish_new_journal_events(&actor_id);
-            if let Err(error)=result { warn!(%actor_id,%error,"Windows fixture generation failed"); }
+            if host.storage.get_actor(&actor_id).is_ok_and(|actor|actor.is_some_and(|actor|matches!(actor.status,ActorStatus::Terminated|ActorStatus::Failed))){
+                host.windows_admitted_actors.remove_if(&actor_id,|_,current|Arc::ptr_eq(&current.gate,&gate));
+            }
+            if let Err(error)=result{warn!(%actor_id,%error,"Windows owned generation failed");}
         });
         })
     }

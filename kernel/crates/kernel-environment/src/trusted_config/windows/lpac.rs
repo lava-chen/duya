@@ -246,6 +246,7 @@ impl WindowsLpacStage {
         Ok(Self {root,profile,ordinary,node_digest,bundle_digest})
     }
     pub fn path(&self)->&Path {&self.ordinary}
+    pub fn bundle_digest(&self)->[u8;32] {self.bundle_digest}
 
     /// Only exact stage files, held throughout real native launch. The
     /// owning actor generation may not mutate or replace them. Native
