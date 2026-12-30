@@ -1,251 +1,42 @@
-name: Publish
-
+name: Stage signed Linux RPM
 on:
   workflow_dispatch:
-    inputs:
-      sdk_version:
-        description: Stage SDK archives from an existing packages/v tag
-        required: true
-        type: string
-  push:
-    tags:
-      - "packages/v*"
-      - "kernel/v*"
-      - "python/v*"
-
-concurrency:
-  group: publish-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
-  contents: read
-
+  actions: read
+  contents: write
 jobs:
-  npm:
-    name: npm
-    if: startsWith(github.ref, 'refs/tags/packages/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
+  stage:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-          cache: "npm"
-
-      # npm >= 11.5.1 is required to switch this job to OIDC trusted publishing.
-      - name: Upgrade npm
-        run: npm install --global npm@^11
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Verify SDK versions
-        run: |
-          for package in protocol harness-sdk client-sdk; do
-            version="$(node -p "require('./sdk/typescript/packages/$package/package.json').version")"
-            test "${GITHUB_REF_NAME#packages/v}" = "$version"
-          done
-      - name: Verify SDK packages
-        run: |
-          python -m pip install build
-          npm run verify:packages
-      - name: Publish protocol and SDK packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          for package in protocol harness-sdk client-sdk; do
-            npm publish -w "@duya-ai/$package" --access public --provenance --tag latest
-          done
-
-  kernel-crates:
-    name: crates.io
-    if: startsWith(github.ref, 'refs/tags/kernel/v')
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-      id-token: write
-    defaults:
-      run:
-        working-directory: kernel
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Verify version
-        run: |
-          version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "duya-protocol") | .version')"
-          test "${GITHUB_REF_NAME#kernel/v}" = "$version"
-
-      - run: cargo test --locked --workspace
-
-      - name: Publish the Rust protocol
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p duya-protocol --locked
-
-  kernel-binaries:
-    name: Kernel binary (${{ matrix.platform }}-${{ matrix.arch }})
-    if: startsWith(github.ref, 'refs/tags/kernel/v')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            platform: linux
-            arch: x64
-          - os: ubuntu-22.04-arm
-            platform: linux
-            arch: arm64
-          - os: macos-15
-            platform: darwin
-            arch: arm64
-          - os: macos-15-intel
-            platform: darwin
-            arch: x64
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    defaults:
-      run:
-        working-directory: kernel
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: kernel -> target
-
-      - name: Verify version
-        shell: bash
-        run: |
-          version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "duya-protocol") | .version')"
-          test "${GITHUB_REF_NAME#kernel/v}" = "$version"
-
-      - name: Build and archive duya-kerneld
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#kernel/v}"
-          cargo build --locked --release -p kerneld --bin duya-kerneld
-          asset="duya-kerneld-${version}-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz"
-          tar -czf "$RUNNER_TEMP/$asset" -C target/release duya-kerneld
-          echo "ASSET_PATH=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kernel-${{ matrix.platform }}-${{ matrix.arch }}
-          path: ${{ env.ASSET_PATH }}
-          if-no-files-found: error
-          retention-days: 1
-
-  kernel-release:
-    name: Kernel GitHub Release
-    if: startsWith(github.ref, 'refs/tags/kernel/v')
-    needs: [kernel-crates, kernel-binaries]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: kernel-*
-          path: release-assets
-          merge-multiple: true
-
-      - name: Generate checksums and publish GitHub Release
+      - name: Recover exact signed candidate and verify
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           set -euo pipefail
-          cd release-assets
-          version="${GITHUB_REF_NAME#kernel/v}"
-          expected=()
-          for platform in linux darwin; do
-            for arch in x64 arm64; do
-              asset="duya-kerneld-${version}-${platform}-${arch}.tar.gz"
-              test -s "$asset"
-              expected+=("$asset")
-            done
-          done
-          sha256sum "${expected[@]}" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" \
-            --generate-notes \
-            --latest=false \
-            "${expected[@]}" \
-            SHA256SUMS
-
-  pypi:
-    name: PyPI
-    if: startsWith(github.ref, 'refs/tags/python/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    defaults:
-      run:
-        working-directory: sdk/python
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Verify version
-        run: |
-          version="$(python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")"
-          test "${GITHUB_REF_NAME#python/v}" = "$version"
-
-      - name: Build distribution
-        run: |
-          python -m pip install --upgrade build
-          python -m build
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: sdk/python/dist/
-
-  sdk-archives:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ inputs.sdk_version }}
-    steps:
-      - run: '[[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]'
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/packages/v${{ inputs.sdk_version }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: python -m pip install build
-      - run: npm run verify:packages
-      - name: Pack SDKs and checksum the release
-        run: |
-          mkdir "$RUNNER_TEMP/sdk"
-          for package in protocol harness-sdk client-sdk; do
-            test "$(node -p "require('./sdk/typescript/packages/$package/package.json').version")" = "$VERSION"
-            npm pack -w "@duya-ai/$package" --pack-destination "$RUNNER_TEMP/sdk"
-          done
-          cd "$RUNNER_TEMP/sdk"
-          sha256sum *.tgz | tee SHA256SUMS
-      - name: Stage verified tarballs for release review
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          gh run download 52668711178 -R lava-chen/duya -n linux-rpm-candidate-1d93bdb61e159def6243aece034cddd081eafadb -D candidate
+          cd candidate
+          sha256sum -c SHA256SUMS
+          python3 - <<'PY'
+          from pathlib import Path
+          rpm = Path('DUYA-0.1.2-x86_64.rpm')
+          header = Path('../.github/rpm-delivery/signed-header.bin').read_bytes()
+          assert len(header) == 8192
+          with rpm.open('r+b') as f: f.write(header)
+          PY
+          echo '0e659f9ec819947db6f4eb3a1342c49df954659d29d96b515c27b9105fd4da37  DUYA-0.1.2-x86_64.rpm' | sha256sum -c -
+          cp ../resources/keys/DUYA-RPM-GPG-KEY.asc .
+          test "$(gpg --show-keys --with-colons DUYA-RPM-GPG-KEY.asc | awk -F: '$1=="fpr" {print $10;exit}')" = D0368A88658B1D9BAE0447DB7A318418FC72F17A
+          mkdir rpmdb
+          rpm --dbpath "$PWD/rpmdb" --initdb
+          rpm --dbpath "$PWD/rpmdb" --import DUYA-RPM-GPG-KEY.asc
+          rpm --dbpath "$PWD/rpmdb" --define '_pkgverify_level signature' -Kv DUYA-0.1.2-x86_64.rpm
+          test "$(rpm -qp --qf '%{VERSION} %{ARCH}' DUYA-0.1.2-x86_64.rpm)" = '0.1.2 x86_64'
+          sha256sum DUYA-0.1.2-x86_64.rpm DUYA-RPM-GPG-KEY.asc > SHA256SUMS.signed
+      - name: Create draft only
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "packages/v$VERSION" --verify-tag --draft --latest=false \
-            --title "Duya TypeScript SDKs $VERSION" "$RUNNER_TEMP/sdk/"*
+          gh release create linux-rpm/v0.1.2 -R lava-chen/duya --verify-tag --draft --latest=false --title 'Duya Linux RPM 0.1.2' candidate/DUYA-0.1.2-x86_64.rpm candidate/DUYA-RPM-GPG-KEY.asc candidate/SHA256SUMS.signed
