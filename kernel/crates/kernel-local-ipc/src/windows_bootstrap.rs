@@ -179,6 +179,13 @@ impl AuthenticatedBridgeServer {
         Ok(Self { server, owner })
     }
 
+    /// Monitor the original owner independently while a verified pipe is
+    /// actively serving requests, including if another process duplicated it.
+    pub fn owner_exit_watch(&self) -> io::Result<impl Future<Output = io::Result<()>> + Send + 'static> {
+        let owner = self.owner.as_handle().try_clone_to_owned()?;
+        Ok(async move { wait_for_owner_loss(&owner).await })
+    }
+
     /// On success a stream is tied to the live launcher before any reads.
     /// Do not retry an operation whose response could have been lost.
     pub async fn accept(&mut self, deadline: Instant) -> io::Result<&mut NamedPipeServer> {

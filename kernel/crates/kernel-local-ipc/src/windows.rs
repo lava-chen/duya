@@ -296,6 +296,55 @@ pub async fn request_frame_from_child(
     exchange::correlated_reply(id, &reply)
 }
 
+/// One private model stream over a process-verified bridge child. Deltas
+/// are published only after checking actor, epoch, call and contiguous
+/// sequence. Dropping this future closes the pipe; any write attempted
+/// without a valid terminal is receipt-unknown and must never be replayed.
+pub async fn request_model_stream_from_child(
+    suffix: &str,
+    child: &mut Child,
+    call: &duya_protocol::WireFrame,
+    deadline: Instant,
+    mut on_delta: impl FnMut(u64, duya_protocol::JsonValue) -> io::Result<()>,
+) -> Result<duya_protocol::WireFrame, LocalRequestError> {
+    use crate::model_bridge_wire::{BridgeRequest, StreamChecker, StreamItem, parse_request, protocol_error, read_frame_into};
+    use tokio::io::{AsyncWriteExt, BufReader};
+
+    let raw = serde_json::to_vec(call).map_err(|err| LocalRequestError::NotSent(io::Error::other(err)))?;
+    exchange::validate_request(&raw).map_err(LocalRequestError::NotSent)?;
+    if raw.len() + 1 > duya_protocol::MAX_FRAME_BYTES {
+        return Err(LocalRequestError::NotSent(protocol_error("private model frame too large")));
+    }
+    let invocation = match parse_request(&raw).map_err(LocalRequestError::NotSent)? {
+        BridgeRequest::Invoke(invocation) => invocation,
+        _ => return Err(LocalRequestError::NotSent(protocol_error("expected a private model invocation"))),
+    };
+    let pipe = connect_to_child_until(suffix, child, deadline).await.map_err(LocalRequestError::NotSent)?;
+    if Instant::now() >= deadline { return Err(LocalRequestError::NotSent(exchange::deadline_elapsed())); }
+    let mut stream = BufReader::new(pipe);
+    let mut checker = StreamChecker::new(invocation);
+    timeout_at(deadline, async {
+        stream.get_mut().write_all(&raw).await?;
+        stream.get_mut().write_all(b"\n").await?;
+        stream.get_mut().flush().await?;
+        let mut bytes = Vec::new();
+        loop {
+            let raw = read_frame_into(&mut stream, &mut bytes, checker.frame_budget()).await?;
+            match checker.receive(&raw)? {
+                StreamItem::Delta { sequence, data } => on_delta(sequence, data)?,
+                StreamItem::Suppressed => return Err(protocol_error("unexpected suppressed model frame")),
+                StreamItem::Final(receipt) => {
+                    if !stream.buffer().is_empty() {
+                        return Err(protocol_error("duplicate or extra terminal stream bytes"));
+                    }
+                    return Ok(receipt);
+                }
+            }
+        }
+    }).await.map_err(|_| LocalRequestError::ReceiptUnknown(exchange::deadline_elapsed()))?
+        .map_err(LocalRequestError::ReceiptUnknown)
+}
+
 fn ensure_child_is_live(child: &mut Child) -> io::Result<()> {
     if child.try_wait()?.is_some() {
         return Err(io::Error::new(

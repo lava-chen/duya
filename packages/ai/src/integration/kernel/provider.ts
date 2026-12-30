@@ -2,6 +2,7 @@ import { requireModelEndpoint } from "../../transport/required-model-endpoint.js
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import type { Duplex } from "node:stream";
 import type { JsonValue, ResourceDescriptor, UsageTotals, WireFrame } from "@duya-ai/protocol";
 import { anthropicAdapter } from "../../providers/anthropic/messages.js";
 import { openAiAdapter } from "../../providers/openai/chat-completions.js";
@@ -315,4 +316,223 @@ export async function startModelProviderServer(
       }
     },
   };
+}
+
+// Versioned Windows private model worker wire. Separate from ordinary UDS;
+// configure is a single snapshot from the authenticated native owner, not
+// a file path, fallback selector, environment variable, or profile reread.
+const PRIVATE_PROTOCOL_VERSION = 2;
+const PRIVATE_FRAME_MAX = 4 * 1024 * 1024;
+const PRIVATE_TOTAL_MAX = 16 * 1024 * 1024;
+const PRIVATE_DELTA_MAX = 4096;
+const PRIVATE_QUEUE_MAX = 4 * 1024 * 1024;
+
+type PrivateSnapshot = Readonly<{
+  resource: string;
+  endpoint: string;
+  profile: Readonly<ModelProfileConfig>;
+}>;
+type PrivateCall = {
+  id: string;
+  actorId: string;
+  epoch: number;
+  sequence: number;
+  bytes: number;
+  stream: boolean;
+  cancel: AbortController;
+};
+
+const privateObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+const privateId = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+const privateProfileId = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 240 && value.split("/").every(part =>
+    part !== "." && part !== ".." && /^[A-Za-z0-9_.:-]+$/.test(part));
+const privateString = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
+
+/** Accept a minimal exact direct profile. Account-backed credentials,
+ * attachments, dynamic paths/fallbacks and provider runtimes are deliberately
+ * not admitted until the trusted host supplies their independent policy. */
+function privateSnapshot(value: unknown): PrivateSnapshot {
+  if (!privateObject(value) || Object.keys(value).length !== 4 ||
+      value.protocol_version !== PRIVATE_PROTOCOL_VERSION ||
+      typeof value.resource !== "string" || !privateString(value.required_model_endpoint, 2048) ||
+      !privateObject(value.profile)) throw new Error("Invalid private profile snapshot");
+  const raw = value.profile;
+  const allowed = new Set(["id", "protocol", "upstreamModel", "baseUrl", "apiKey", "providerId"]);
+  if (Object.keys(raw).some(key => !allowed.has(key)) || !privateProfileId(raw.id) ||
+      (raw.protocol !== "openai" && raw.protocol !== "anthropic") ||
+      !privateString(raw.upstreamModel, 240) || raw.baseUrl !== value.required_model_endpoint ||
+      (raw.apiKey !== undefined && !privateString(raw.apiKey, 8192)) ||
+      (raw.providerId !== undefined && !privateId(raw.providerId)) ||
+      value.resource !== "/models/" + raw.id) throw new Error("Invalid private profile binding");
+  // Checks canonical endpoint syntax and prevents redirection or routing
+  // outside the exact configured origin/path at actual fetch time.
+  requireModelEndpoint(value.required_model_endpoint, raw.baseUrl);
+  const profile: ModelProfileConfig = Object.freeze({
+    id: raw.id, protocol: raw.protocol, upstreamModel: raw.upstreamModel,
+    baseUrl: value.required_model_endpoint,
+    ...(typeof raw.apiKey === "string" ? { apiKey: raw.apiKey } : {}),
+    ...(typeof raw.providerId === "string" ? { providerId: raw.providerId } : {}),
+  });
+  return Object.freeze({ resource: value.resource, endpoint: value.required_model_endpoint, profile });
+}
+
+function privateError(id: string, code: "CAPABILITY_DENIED" | "DRIVER_ERROR" | "CANCELLED" | "INVALID_ARGUMENT", message: string): WireFrame {
+  return { frame: "reply", id, ok: false, result: null, error: { code, message, retryable: false, details: null } };
+}
+
+/**
+ * Private-only NDJSON worker, exclusively on the native owner's inherited
+ * anonymous stream. One configured profile and one admitted invocation at a
+ * time. Every response delta and terminal receipt carries the exact supplied
+ * actor, actor epoch, call ID and contiguous sequence. A broken stream is
+ * receipt-unknown to the owner; it must not replay the request.
+ */
+export function startPrivateModelProviderWorker(transport: Duplex, options: { fetchImpl?: typeof fetch } = {}): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let configured: PrivateSnapshot | undefined;
+    let active: PrivateCall | undefined;
+    let closed = false;
+    let parts: Buffer[] = [];
+    let pendingBytes = 0;
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      configured = undefined;
+      active?.cancel.abort();
+      active = undefined;
+      parts = [];
+      pendingBytes = 0;
+      transport.destroy();
+      resolve();
+    };
+    const write = (value: unknown, call?: PrivateCall): boolean => {
+      if (closed || !transport.writable) return false;
+      try {
+        const bytes = Buffer.from(JSON.stringify(value) + "\n", "utf8");
+        if (bytes.length > PRIVATE_FRAME_MAX || transport.writableLength + bytes.length > PRIVATE_QUEUE_MAX ||
+            (call && call.bytes + bytes.length > PRIVATE_TOTAL_MAX)) {
+          close();
+          return false;
+        }
+        if (call) call.bytes += bytes.length;
+        // A slow native reader may temporarily backpressure writes. The
+        // bounded writable queue above makes overload fail closed rather
+        // than accumulating unbounded model output in the worker.
+        transport.write(bytes, error => { if (error) close(); });
+        return true;
+      } catch { close(); return false; }
+    };
+    const final = (call: PrivateCall, receipt: WireFrame) => {
+      if (closed || active !== call) return;
+      write({ protocol_version: PRIVATE_PROTOCOL_VERSION, call_id: call.id,
+        actor_id: call.actorId, actor_epoch: call.epoch, sequence: call.sequence, kind: "final", receipt }, call);
+      if (active === call) active = undefined;
+    };
+    const handle = (raw: unknown) => {
+      if (!privateObject(raw) || raw.frame !== "call" || !privateId(raw.id) || typeof raw.op !== "string") {
+        close(); return;
+      }
+      const id = raw.id, payload = raw.payload;
+      if (!configured) {
+        if (raw.op !== "provider.bridge.configure" || raw.epoch !== null) { close(); return; }
+        try {
+          configured = privateSnapshot(payload);
+          write({ frame: "reply", id, ok: true, result: {
+            protocol_version: PRIVATE_PROTOCOL_VERSION, resource: configured.resource,
+          }, error: null } satisfies WireFrame);
+        } catch { close(); }
+        return;
+      }
+      if (raw.op === "provider.bridge.configure") { close(); return; }
+      if (raw.op === "provider.cancel") {
+        if (!active || !privateObject(payload) || raw.epoch !== active.epoch ||
+            payload.target_call_id !== active.id || payload.actor_id !== active.actorId) { close(); return; }
+        active.cancel.abort();
+        return;
+      }
+      if (active) { close(); return; }
+      if (raw.op === "provider.bridge.health" && raw.epoch === null) {
+        write({ frame: "reply", id, ok: true, result: {
+          protocol_version: PRIVATE_PROTOCOL_VERSION, resource: configured.resource,
+        }, error: null } satisfies WireFrame);
+        return;
+      }
+      if (raw.op !== "provider.invoke" || !privateObject(payload) || !privateId(payload.actor_id) ||
+          typeof raw.epoch !== "number" || !Number.isSafeInteger(raw.epoch) || raw.epoch <= 0 ||
+          typeof payload.stream !== "boolean") { close(); return; }
+
+      const call: PrivateCall = { id, actorId: payload.actor_id, epoch: raw.epoch,
+        sequence: 0, bytes: 0, stream: payload.stream, cancel: new AbortController() };
+      active = call;
+      const snapshot = configured;
+      if (payload.resource !== snapshot.resource || payload.action !== "complete" ||
+          payload.required_model_endpoint !== snapshot.endpoint) {
+        final(call, privateError(id, "CAPABILITY_DENIED", "Private model route mismatch"));
+        return;
+      }
+      const adapter = snapshot.profile.protocol === "anthropic" ? anthropicAdapter : openAiAdapter;
+      const onDelta = (delta: ModelStreamDelta) => {
+        if (!call.stream || call.cancel.signal.aborted || closed || active !== call) return;
+        if (call.sequence >= PRIVATE_DELTA_MAX) { close(); return; }
+        if (write({ protocol_version: PRIVATE_PROTOCOL_VERSION, call_id: call.id,
+          actor_id: call.actorId, actor_epoch: call.epoch, sequence: call.sequence,
+          kind: "delta", data: delta }, call)) call.sequence++;
+      };
+      void Promise.resolve().then(async () => {
+        if (call.cancel.signal.aborted) throw new Error("cancelled before dispatch");
+        const req = await resolveLocalAttachments(parseCompleteRequest(payload.args), call.actorId);
+        const fetchImpl = requireModelEndpoint(snapshot.endpoint, snapshot.profile.baseUrl, options.fetchImpl);
+        return adapter.complete(snapshot.profile, req, { signal: call.cancel.signal, onDelta, fetchImpl });
+      }).then(response => {
+        if (call.cancel.signal.aborted) {
+          final(call, privateError(id, "CANCELLED", "Private model request cancelled"));
+          return;
+        }
+        const usage: UsageTotals = {
+          input_tokens: response.usage.inputTokens + (response.usage.cacheReadTokens ?? 0) + (response.usage.cacheWriteTokens ?? 0),
+          output_tokens: response.usage.outputTokens,
+          cost_micros_usd: response.usage.costMicrosUsd ?? 0, invocations: 1, read_bytes: 0,
+        };
+        final(call, { frame: "reply", id, ok: true, result: {
+          output: response as unknown as JsonValue, usage,
+        }, error: null });
+      }).catch(() => {
+        // Never echo an upstream body that may contain credential/model
+        // metadata into the private control-plane receipt.
+        final(call, privateError(id, call.cancel.signal.aborted ? "CANCELLED" : "DRIVER_ERROR",
+          call.cancel.signal.aborted ? "Private model request cancelled" : "Private model request failed"));
+      });
+    };
+
+    transport.on("data", (chunk: Buffer | string) => {
+      if (closed) return;
+      try {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+        let start = 0;
+        while (start < bytes.length && !closed) {
+          const end = bytes.indexOf(10, start), stop = end < 0 ? bytes.length : end + 1;
+          const part = bytes.subarray(start, stop);
+          pendingBytes += part.length;
+          if (pendingBytes > PRIVATE_FRAME_MAX) { close(); return; }
+          parts.push(part);
+          if (end >= 0) {
+            const line = Buffer.concat(parts, pendingBytes);
+            parts = [];
+            pendingBytes = 0;
+            handle(JSON.parse(decoder.decode(line)));
+          }
+          start = stop;
+        }
+      } catch { close(); }
+    });
+    transport.once("error", close);
+    transport.once("end", close);
+    transport.once("close", close);
+  });
 }

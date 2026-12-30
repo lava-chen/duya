@@ -1,7 +1,8 @@
 import { attachmentResolver } from "./attachment-store.js";
 import fs from "node:fs";
 import path from "node:path";
-import { createPromptCacheDiagnostics, startModelProviderServer } from "@duya/ai/provider";
+import { Duplex } from "node:stream";
+import { createPromptCacheDiagnostics, startModelProviderServer, startPrivateModelProviderWorker } from "@duya/ai/provider";
 import { resolvePersistedModelProfile, type RegisteredModelProfile } from "./config.js";
 import { createHostModelRuntime } from "./providers.js";
 
@@ -15,6 +16,16 @@ interface WorkerConfig {
 }
 
 async function main(): Promise<void> {
+  if (process.argv.slice(2).includes("--kernel-private-stdio")) {
+    if (process.argv.length !== 3 || process.argv[2] !== "--kernel-private-stdio" || process.stdin.isTTY) {
+      throw new Error("Invalid private model worker invocation");
+    }
+    // In this mode the native verified owner supplies a one-profile snapshot
+    // over inherited anonymous stdin. Never touch ordinary config env, data
+    // directories, accounts, attachment files, or socket startup paths.
+    await startPrivateModelProviderWorker(Duplex.from({ readable: process.stdin, writable: process.stdout }));
+    return;
+  }
   const raw = process.env.DUYA_PROVIDER_CONFIG_JSON;
   if (!raw) {
     throw new Error("Missing DUYA_PROVIDER_CONFIG_JSON");

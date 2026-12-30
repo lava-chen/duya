@@ -77,3 +77,43 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           $env:DUYA_NATIVE_OWNER_PREFLIGHT = Join-Path $PWD 'kernel/target/${{ matrix.triple }}/debug/duya-kerneld.exe'
           npx --no-install vitest run apps/desktop/src/main/windows-owner-ipc.test.ts
+
+      - name: Build actual private worker and exercise controlled SSE through native authenticated pipe
+        shell: pwsh
+        run: |
+          $workerDir = Join-Path $env:RUNNER_TEMP 'private-provider-worker'
+          node apps/desktop/scripts/build-windows-provider-worker.mjs $workerDir
+          $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
+          $env:DUYA_TEST_MODEL_WORKER_JS = Join-Path $workerDir 'provider-worker.cjs'
+          npx --no-install vitest run packages/ai/src/testing/kernel/private-provider-stream.test.ts apps/desktop/scripts/windows-provider-worker-private.test.ts
+          cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-local-ipc --test windows_model_provider_worker -- --ignored
+
+  linux-private-regression:
+    name: Linux shared provider and routing regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel -> target
+      - name: Check shared Rust provider framing, package bytes and route rules
+        run: |
+          cargo clippy --manifest-path kernel/Cargo.toml --locked -p kernel-local-ipc -p kernel-drivers --all-targets -- -D warnings
+          cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-local-ipc
+          cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-drivers --lib model_service_routes::tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check private worker and legacy UDS provider regression
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install vitest run packages/ai/src/testing/kernel/private-provider-stream.test.ts apps/desktop/scripts/windows-provider-worker-private.test.ts packages/ai/src/testing/kernel/kernel-provider.test.ts
+          npm run -w @duya/ai build
+          npm run -w @duya/client build
+          node scripts/check-ai-boundaries.mjs

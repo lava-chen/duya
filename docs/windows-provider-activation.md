@@ -114,3 +114,23 @@ routes with no command are admitted by this Windows loader; managed/auto-start
 commands and fallback routes are denied. The ordinary path-based Windows
 loader remains disabled. This does not read or mount account credentials,
 launch a process, contact an endpoint, or authorize model inference.
+
+The actual bundled Node worker now has an explicit private-stdio V2 path,
+distinct from the existing Unix socket/env/config worker. It consumes one
+minimal direct profile snapshot from the authenticated owner's configure call:
+exact resource, profile, endpoint and protocol, with optional fixture/user
+credential supplied through the private channel. No mutable profile/account
+reads, environment fallback, arbitrary launch path or local attachment
+resolution are available in this mode. Account-backed profiles remain gated.
+
+The V2 native bridge and caller use one invocation per worker generation.
+They validate contiguous response deltas and one terminal receipt by call ID,
+actor ID and actor epoch, with bounded raw frames/aggregate/queues. Wrong
+route, sequence, duplicate terminal, disconnect, cancellation or deadline
+close the generation; uncertain receipts are not retried. Native owner loss
+also stops its worker. Tests use the actual bundled worker and a controlled
+local SSE provider implementing the adapter's HTTP protocol, including
+revocation/disconnect. This is not a receipt from a real external model API,
+nor proof of a productive Windows Harness; trusted host profile/account
+snapshot admission, publisher authentication, provider registry/actor lease
+integration and installed product startup remain required.

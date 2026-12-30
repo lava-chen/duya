@@ -968,6 +968,7 @@ fn libc_exdev_or_eloop_hint(e: &std::io::Error) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     use tempfile::tempdir;
@@ -1158,6 +1159,7 @@ mod tests {
         assert!(good.get("start_line").is_none());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn text_page_enforces_validation_version_bounds_and_legacy_compatibility() {
         let dir = tempdir().unwrap();
@@ -1328,6 +1330,7 @@ mod tests {
         assert_eq!(assembled, body);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn text_page_rejects_a_fifo_without_waiting_and_honors_cancel() {
         use std::os::unix::ffi::OsStrExt;
@@ -1358,6 +1361,7 @@ mod tests {
         assert_eq!(err.code, KernelErrorCode::Cancelled);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn fs_etag_cas_cross_mount_and_symlink_escape() {
         let dir1 = tempdir().unwrap();
@@ -1463,6 +1467,7 @@ mod tests {
         assert_eq!(xdev.code, KernelErrorCode::CrossMountRename);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn fs_enforces_effective_policy_broad_read_write_roots_and_deny_rules() {
         use duya_protocol::{
