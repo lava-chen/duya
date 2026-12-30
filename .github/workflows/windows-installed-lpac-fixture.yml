@@ -97,7 +97,7 @@ jobs:
             $sdkTar=(Get-ChildItem -LiteralPath $packDir -Filter '*harness-sdk-*.tgz').FullName
             npm install --offline --ignore-scripts --no-audit --no-fund $protocolTar $sdkTar
             if ($LASTEXITCODE -ne 0) { throw 'independent SDK install failed' }
-            node -e 'if (!require.resolve("@duya-ai/harness-sdk").startsWith(process.cwd()+require("path").sep+"node_modules"))process.exit(1)'
+            node --input-type=module -e 'import {fileURLToPath} from "node:url";import {realpathSync} from "node:fs";import {join,sep} from "node:path";const resolved=realpathSync(fileURLToPath(import.meta.resolve("@duya-ai/harness-sdk")));const root=realpathSync(join(process.cwd(),"node_modules"))+sep;if(!resolved.startsWith(root))process.exit(1)'
             if ($LASTEXITCODE -ne 0) { throw 'SDK resolved outside independent consumer' }
             foreach($example in @('echo','model')) {
               & $esbuild "$example.mjs" --bundle --platform=node --target=node22 --format=esm "--outfile=artifact-$example/$example.mjs"
