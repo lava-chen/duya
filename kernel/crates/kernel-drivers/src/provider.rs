@@ -740,6 +740,7 @@ mod tests {
 
         for i in 0..2 {
             let ctx = DispatchContext {
+                actor_epoch: None,
                 actor_id: "act_pool".into(),
                 call_id: format!("call_{i}"),
                 mounts: vec![],

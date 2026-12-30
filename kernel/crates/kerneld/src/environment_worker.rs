@@ -67,6 +67,7 @@ async fn invoke(
         .open(&duya_protocol::EnvironmentSpec::local())
         .await?;
     let ctx = DispatchContext {
+        actor_epoch: None,
         actor_id: format!("worker-{}-{}", std::process::id(), request.actor_id),
         call_id: request.call_id,
         mounts: Vec::new(),

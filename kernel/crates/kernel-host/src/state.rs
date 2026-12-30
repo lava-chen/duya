@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use dashmap::DashMap;
 use tokio::sync::{Notify, RwLock, broadcast, mpsc};
@@ -48,6 +48,56 @@ impl ActiveActorHandle {
             entry.value().cancel();
         }
         self.receive_notify.notify_waiters();
+    }
+}
+
+/// Stop forwarding queued provider chunks when the call or lease is no longer live.
+pub(crate) async fn next_live_delta(
+    rx: &mut mpsc::UnboundedReceiver<JsonValue>,
+    cancel: &CancellationToken,
+    expiry_ms: &AtomicI64,
+    now_ms: impl Fn() -> i64,
+) -> Option<JsonValue> {
+    let data = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return None,
+        data = rx.recv() => data?,
+    };
+    if cancel.is_cancelled() || expiry_ms.load(Ordering::Acquire) <= now_ms() {
+        return None;
+    }
+    Some(data)
+}
+
+#[cfg(test)]
+mod live_delta_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn next_live_delta_rejects_queued_chunks_after_revocation() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let owner = CancellationToken::new();
+        let call = owner.child_token();
+        let expiry = AtomicI64::new(100);
+        tx.send(json!("first")).unwrap();
+        tx.send(json!("late")).unwrap();
+        assert_eq!(
+            next_live_delta(&mut rx, &call, &expiry, || 10).await,
+            Some(json!("first"))
+        );
+        owner.cancel();
+        assert_eq!(next_live_delta(&mut rx, &call, &expiry, || 10).await, None);
+    }
+
+    #[tokio::test]
+    async fn next_live_delta_rejects_expired_lease_even_without_sweep() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(json!("late")).unwrap();
+        assert_eq!(
+            next_live_delta(&mut rx, &CancellationToken::new(), &AtomicI64::new(100), || 100).await,
+            None
+        );
     }
 }
 

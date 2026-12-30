@@ -342,6 +342,7 @@ mod tests {
         ];
         let driver = ProcessDriver::new(SandboxMode::Enforce);
         let ctx = DispatchContext {
+            actor_epoch: None,
             actor_id: "a1".into(),
             call_id: "c1".into(),
             mounts,
@@ -438,6 +439,7 @@ mod tests {
         }];
         let driver = ProcessDriver::new(SandboxMode::Enforce);
         let ctx = DispatchContext {
+            actor_epoch: None,
             actor_id: "a1".into(),
             call_id: "c1".into(),
             mounts,

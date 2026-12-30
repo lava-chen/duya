@@ -230,6 +230,7 @@ async fn read_request(
         }
     }
     let context = DispatchContext {
+        actor_epoch: None,
         actor_id: request.actor_id,
         call_id: String::new(),
         mounts: vec![MountSpec {

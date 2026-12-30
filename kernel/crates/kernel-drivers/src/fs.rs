@@ -1015,6 +1015,7 @@ mod tests {
 
     fn test_ctx(mounts: Vec<MountSpec>) -> DispatchContext {
         DispatchContext {
+            actor_epoch: None,
             actor_id: "a1".into(),
             call_id: "c1".into(),
             mounts,

@@ -1808,6 +1808,7 @@ impl KernelHost {
                 .in_flight_calls
                 .insert(call_id.clone(), cancel.clone());
             let dctx = DispatchContext {
+                actor_epoch: Some(handle.epoch),
                 actor_id: actor_id.to_string(),
                 call_id: call_id.clone(),
                 mounts,
@@ -2025,9 +2026,18 @@ impl KernelHost {
                 let broadcaster = Arc::clone(&self.broadcaster);
                 let aid = actor_id.to_string();
                 let cid = call_id.clone();
+                let delta_cancel = cancel.clone();
+                let delta_handle = Arc::clone(&handle);
                 let jh = tokio::spawn(async move {
                     let mut chunk_index = 0_u64;
-                    while let Some(data) = rx.recv().await {
+                    while let Some(data) = crate::state::next_live_delta(
+                        &mut rx,
+                        &delta_cancel,
+                        &delta_handle.lease_expires_at_ms,
+                        Self::now_ms,
+                    )
+                    .await
+                    {
                         let frame = WireFrame::Push {
                             event: PushEvent::Delta {
                                 actor_id: aid.clone(),
@@ -2047,6 +2057,7 @@ impl KernelHost {
             };
 
             let dctx = DispatchContext {
+                actor_epoch: Some(handle.epoch),
                 actor_id: actor_id.to_string(),
                 call_id: call_id.clone(),
                 mounts,

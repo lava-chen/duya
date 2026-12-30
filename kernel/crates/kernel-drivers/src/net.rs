@@ -346,6 +346,7 @@ mod tests {
 
         // 1. Default SSRF denies loopback!
         let ctx_default = DispatchContext {
+            actor_epoch: None,
             actor_id: "a1".into(),
             call_id: "c1".into(),
             mounts: vec![],
@@ -482,6 +483,7 @@ mod tests {
         );
         let driver = NetDriver::new(secrets);
         let ctx = DispatchContext {
+            actor_epoch: None,
             actor_id: "a1".into(),
             call_id: "c1".into(),
             mounts: vec![],

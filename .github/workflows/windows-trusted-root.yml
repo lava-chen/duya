@@ -107,6 +107,7 @@ jobs:
           cargo clippy --manifest-path kernel/Cargo.toml --locked -p kernel-local-ipc -p kernel-drivers --all-targets -- -D warnings
           cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-local-ipc
           cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-drivers --lib model_service_routes::tests
+          cargo test --manifest-path kernel/Cargo.toml --locked -p kernel-host --lib next_live_delta
       - uses: actions/setup-node@v4
         with:
           node-version: 22

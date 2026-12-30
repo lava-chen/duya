@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use duya_protocol::{
-    JsonValue, KernelError, KernelErrorCode, MountSpec, ResourceDescriptor, UsageTotals,
+    JsonValue, KernelError, KernelErrorCode, LeaseEpoch, MountSpec, ResourceDescriptor, UsageTotals,
 };
 use kernel_environment::{EffectivePolicy, Environment};
 
@@ -42,6 +42,9 @@ pub struct DriverOutcome {
 
 #[derive(Clone)]
 pub struct DispatchContext {
+    /// Only populated by KernelHost after verifying the active actor, connection and lease.
+    /// Detached helpers and environment workers carry None, never promote request arguments.
+    pub actor_epoch: Option<LeaseEpoch>,
     pub actor_id: String,
     pub call_id: String,
     pub mounts: Vec<MountSpec>,
