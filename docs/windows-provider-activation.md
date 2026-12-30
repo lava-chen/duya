@@ -307,8 +307,8 @@ network and process access must be prevented before admitting untrusted code.
 The diagnostic starts with a disposable zero-capability LPAC profile (see
 [Microsoft AppContainer launch](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)).
 A fresh copy of native Node and its probe receives only explicit read/execute
-access. The parent starts it suspended with a minimal environment, no inherited
-handles, and no-child policy, inspects its exact AppContainer SID and zero
+access. The parent starts it suspended with a minimal environment, exactly three allowlisted
+anonymous stdio pipe handles, and no-child policy, inspects its exact AppContainer SID and zero
 capabilities, joins a one-process kill-on-close Job, and checks exact Job
 membership before resuming. Some Windows builds return ERROR_INVALID_PARAMETER
 for Win32 TokenIsLessPrivilegedAppContainer (class 46). Only this trusted
@@ -325,3 +325,25 @@ requires approved artifact staging with retained identity and read-only ACL,
 explicit inherited-handle allowlist for the owned SDK channel, token/job
 verification per launch, and crash-safe profile cleanup. Unsupported file,
 exec and network grants remain denied; no default Windows Serve activation.
+
+The architecture-specific diagnostic matrix (both Windows x64 and ARM64)
+isolated two different blockers. With original creation flags, kernel32-only
+and dynamic CRT native probes run in both ordinary AC and LPAC. Stock Node
+22 runs in ordinary AC, but fails at startup in zero-capability LPAC with
+`WSAStartup: 10107`, even for `--version`; this is before Harness code.
+`CREATE_NO_WINDOW` fails with `0xC0000142` even for the kernel32-only native
+probe, so this is not an application-script dependency. The diagnostic must
+not add broad ACLs/capabilities to hide these two separate failures.
+
+The ordinary AC control is a separate profile, not LPAC-equivalent:
+Windows verifies the exact container SID and zero capabilities before resume,
+and the single-process kill-on-close Job and explicit three-handle stdio
+inheritance are verified. It can read ALL APPLICATION PACKAGES-granted files
+by design, and the disposable test deliberately demonstrates that fact. Only
+private host files with no AppContainer grant, the read-only stage, direct
+loopback to the actual test listener, child process attempts, and an explicit
+parent environment sentinel are covered by this control, not arbitrary
+third-party permissions or headless installation. The loopback test requires
+unrestricted pre/post connections to the same listening port and no accepted
+connection from the restricted process; a synthetic test timeout is not
+treated as proof of denial. Neither profile activates product Serve.

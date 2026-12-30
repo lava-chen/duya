@@ -10,15 +10,17 @@ permissions:
   contents: read
 jobs:
   native-process-boundary:
-    name: Windows ${{ matrix.arch }} disposable LPAC boundary
+    name: Windows ${{ matrix.arch }} ${{ matrix.profile }} boundary
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: windows-2025, arch: x64}
-          - {runner: windows-11-arm, arch: arm64}
+          - {runner: windows-2025, arch: x64, profile: Ordinary}
+          - {runner: windows-11-arm, arch: arm64, profile: Ordinary}
+          - {runner: windows-2025, arch: x64, profile: LpacDiagnosis}
+          - {runner: windows-11-arm, arch: arm64, profile: LpacDiagnosis}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,4 +33,4 @@ jobs:
         shell: pwsh
         run: |
           node -e 'if (process.arch !== "${{ matrix.arch }}") process.exit(1)'
-          ./kernel/tests/windows/check-appcontainer-boundary.ps1
+          ./kernel/tests/windows/check-appcontainer-boundary.ps1 -Mode "${{ matrix.profile }}"

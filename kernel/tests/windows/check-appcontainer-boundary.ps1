@@ -1,3 +1,4 @@
+param([ValidateSet("Ordinary","LpacDiagnosis")][string]$Mode="LpacDiagnosis")
 $ErrorActionPreference = 'Stop'
 Add-Type -Path "$PSScriptRoot/AppContainerBoundaryFixture.cs"
 $root = Join-Path $env:LOCALAPPDATA ("duya-boundary-test-"+[guid]::NewGuid().ToString('N'))
@@ -66,8 +67,10 @@ exit /b %errorlevel%
   $listener.AcceptTcpClient().Dispose()
 
   $matrix = @{}
-  foreach($console in @(0,0x08000000)){
-    foreach($lpac in @($false,$true)){
+  $consoleModes = if($Mode -eq "Ordinary") { @(0) } else { @(0,0x08000000) }
+  $containerModes = if($Mode -eq "Ordinary") { @($false) } else { @($false,$true) }
+  foreach($console in $consoleModes){
+    foreach($lpac in $containerModes){
       foreach($variant in @("native-static","native-dynamic","node-version","node-e","node-script")){
         $image = switch($variant){"native-static"{$static};"native-dynamic"{$dynamic};default{$node}}
         $key = "lpac=$lpac console=0x$($console.ToString('x')) variant=$variant"
@@ -80,6 +83,13 @@ exit /b %errorlevel%
             $matrix[$key]=-2
             Write-Output "$key unexpected restricted connection reached fixture listener"
           }
+          if($variant -eq "node-script"){
+            & $node $probe control $secret $port $aap
+            if($LASTEXITCODE -ne 0 -or !$listener.Pending()){
+              $matrix[$key]=-3
+              Write-Output "$key unrestricted post-control failed"
+            } else {$listener.AcceptTcpClient().Dispose()}
+          }
         } catch {
           $matrix[$key] = -1
           Write-Output "$key failed: $($_.Exception.InnerException.Message)"
@@ -89,14 +99,19 @@ exit /b %errorlevel%
   }
   # Original flags can establish an informative trusted fixture result;
   # no-window mode must also pass before calling the headless boundary ready.
-  foreach($console in @(0,0x08000000)){
-    foreach($lpac in @($false,$true)){
+  foreach($console in $consoleModes){
+    foreach($lpac in $containerModes){
       $key="lpac=$lpac console=0x$($console.ToString('x')) variant=node-script"
       if($matrix[$key] -ne 0){throw "native process boundary unresolved: $key"}
     }
   }
   if([IO.File]::ReadAllText($secret) -ne "fixture-only"){throw "unexpected file modification"}
-  Write-Output "PASS: exact zero-capability AppContainer token verified before execution; documented LPAC opt-out denies AAP-only file that ordinary AppContainer can read. Node direct private file read/write, loopback TCP, child process and parent environment denied."
+  if(Test-Path (Join-Path $stage "write-control.txt")){throw "unexpected stage modification"}
+  if($Mode -eq "Ordinary"){
+    Write-Output "PASS ordinary AC only: exact zero-capability AppContainer token and one-process job verified; explicit three-pipe IO, direct private file and staged entry/dir write denial, no accepted loopback, direct child spawn denial, no parent secret environment. AAP-only file explicitly READABLE. Not LPAC or headless product proof."
+  }else{
+    Write-Output "PASS LPAC diagnosis: ordinary AAP-only read control and LPAC exclusion, headless mode, exact token/pipe/job and direct negative controls verified in disposable probe."
+  }
 } finally {
   Remove-Item Env:DUYA_SANDBOX_PARENT_SENTINEL -ErrorAction SilentlyContinue
   if($listener){$listener.Stop()}

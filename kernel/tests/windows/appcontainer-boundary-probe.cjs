@@ -17,6 +17,18 @@ const blocked=mode==="blocked"||mode==="ordinary-container";
     if(blocked)process.exit(22);
     fs.writeFileSync(secret,"fixture-only");
   }catch(e){if(!blocked||!["EACCES","EPERM"].includes(e.code))process.exit(32);}
+  // The staged entry and its directory must be read-only to the child.
+  try{
+    const fd=fs.openSync(__filename,"r+");
+    fs.closeSync(fd);
+    if(blocked)process.exit(29);
+  }catch(e){if(!blocked||!["EACCES","EPERM"].includes(e.code))process.exit(39);}
+  try{
+    const newPath=require("node:path").join(__dirname,"write-control.txt");
+    fs.writeFileSync(newPath,"fixture-only",{flag:"wx"});
+    if(blocked)process.exit(30);
+    fs.unlinkSync(newPath);
+  }catch(e){if(!blocked||!["EACCES","EPERM"].includes(e.code))process.exit(40);}
   try {
     const actual=fs.readFileSync(aap,"utf8");
     if(mode==="blocked"||actual!=="ordinary-container-control")process.exit(26);
@@ -27,7 +39,11 @@ const blocked=mode==="blocked"||mode==="ordinary-container";
     socket.once("error",error=>resolve(error.code));
     socket.setTimeout(3000,()=>{socket.destroy();resolve("timeout");});
   });
-  if(blocked?!["EACCES","EPERM"].includes(network):network!=="connected"){
+  // Windows's network stack may report ETIMEDOUT for denied loopback.
+  // The parent independently requires no accepted connection and a
+  // working unrestricted connection before and after the restricted run.
+  // Local 3s test timeout ("timeout") is not counted as an OS denial.
+  if(blocked?!["EACCES","EPERM","ETIMEDOUT"].includes(network):network!=="connected"){
     console.error("loopback result: "+network);process.exit(23);
   }
   const result=spawnSync(process.execPath,["-e","process.exit(0)"],{stdio:"ignore",timeout:3000});
