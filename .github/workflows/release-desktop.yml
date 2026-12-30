@@ -1,160 +1,33 @@
-name: Release Desktop
-
-# Read-only candidate staging. A separate, explicitly approved release
-# assembles the exact same-commit artifacts and protected signed RPM.
+name: Release Desktop 0.1.3 assembly
+# Isolated branch only. Master continues to build normal read-only candidates.
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  candidate:
-    name: Candidate ${{ matrix.platform }}-${{ matrix.arch }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-22.04, platform: linux, arch: x64}
-          - {os: macos-15, platform: darwin, arch: arm64}
-          - {os: macos-15-intel, platform: darwin, arch: x64}
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      CANDIDATE_PLATFORM: ${{ matrix.platform }}
-      CANDIDATE_ARCH: ${{ matrix.arch }}
-    defaults:
-      run:
-        shell: bash
+  assemble:
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/release/desktop-0.1.3-assembly'
+    runs-on: ubuntu-24.04
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Install trusted OS verification tools
+        run: dnf -y install python3 gh rpm gnupg2 git tar gzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - name: Assemble and verify exact reviewed six installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-013/assemble.py staged
+      - name: Store ready release bytes without publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          node-version: 22
-          architecture: ${{ matrix.arch }}
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Pin source and build native Kernel
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -z "$(git status --porcelain=v1)"
-          node -e 'if (process.platform !== process.env.CANDIDATE_PLATFORM || process.arch !== process.env.CANDIDATE_ARCH) process.exit(1)'
-          version=$(node -p 'require("./apps/desktop/package.json").version')
-          node scripts/check-release-version.mjs --phase source --version "$version"
-          echo "DUYA_CANDIDATE_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
-          echo "DUYA_CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
-          echo "DUYA_VERSION=$version" >> "$GITHUB_ENV"
-          cargo build --manifest-path kernel/Cargo.toml --locked --release -p kerneld --bin duya-kerneld
-      - name: Install Linux packaging tools
-        if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap xvfb xauth
-      - run: npm ci
-      - run: node node_modules/electron/install.js
-      - name: Build and stage candidate
-        run: |
-          set -euo pipefail
-          npm run -w @duya/desktop build
-          node apps/desktop/scripts/check-shell.mjs
-          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform "$CANDIDATE_PLATFORM" --arch "$CANDIDATE_ARCH"
-          if [[ "$CANDIDATE_PLATFORM" == darwin ]]; then
-            # No Developer ID/notarization is asserted for these candidates.
-            npm run -w @duya/desktop package:built -- --mac dmg zip "--$CANDIDATE_ARCH" --publish never
-            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch "$CANDIDATE_ARCH"
-          else
-            # RPM uses only the dedicated protected RPM candidate pipeline.
-            npm run -w @duya/desktop package:built -- --linux deb --x64 --publish never
-            node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux --arch x64
-          fi
-          jq -e --arg sha "$DUYA_CANDIDATE_SHA" --arg tree "$DUYA_CANDIDATE_TREE" --arg platform "$CANDIDATE_PLATFORM" --arg arch "$CANDIDATE_ARCH" \
-            '.sourceCommit == $sha and .sourceTree == $tree and .platform == $platform and .arch == $arch' \
-            apps/desktop/dist-electron/bin/kernel-candidate.json
-      - name: Install and run exact native DEB; verify clean exit and removal
-        if: matrix.platform == 'linux'
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          deb="$PWD/apps/desktop/release/DUYA-$DUYA_VERSION-amd64.deb"
-          test -s "$deb"
-          test "$(dpkg-deb -f "$deb" Version)" = "$DUYA_VERSION"
-          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
-          pkg=$(dpkg-deb -f "$deb" Package)
-          mkdir "$RUNNER_TEMP/deb-root"
-          dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-root"
-          mapfile -t asars < <(find "$RUNNER_TEMP/deb-root" -type f -path '*/resources/app.asar')
-          test "${#asars[@]}" -eq 1
-          payload=$(dirname "$(dirname "${asars[0]}")")
-          test -x "$payload/duya"
-          diff -qr apps/desktop/release/linux-unpacked "$payload"
-          sudo apt-get install -y "$deb"
-          test "$(dpkg-query -W -f='${Status}' "$pkg")" = "install ok installed"
-          appdir="${payload#"$RUNNER_TEMP/deb-root"}"
-          test -x "$appdir/duya"
-          diff -qr "$payload" "$appdir"
-          node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux --arch x64 --resources "$appdir/resources"
-          node scripts/check-release-version.mjs --phase artifact --component desktop --platform linux --arch x64 --version "$DUYA_VERSION" --artifact "$deb" --resources "$appdir/resources"
-          cmp "$appdir/resources/bin/kernel-candidate.json" apps/desktop/dist-electron/bin/kernel-candidate.json
-          mkdir -p "$RUNNER_TEMP/smoke-home"
-          HOME="$RUNNER_TEMP/smoke-home" DUYA_SMOKE_BINARY="$appdir/duya" timeout --kill-after=15s 180s xvfb-run -a node --input-type=module -e 'process.argv[2] = process.env.DUYA_SMOKE_BINARY; await import("./apps/desktop/scripts/smoke-release-preflight.mjs"); process.exit(0)'
-          sudo apt-get remove -y "$pkg"
-          test ! -f "$appdir/duya"
-          echo "PASS: native DEB install, protected Desktop smoke and removal"
-          mkdir "$RUNNER_TEMP/candidate"
-          cp "$deb" "$RUNNER_TEMP/candidate/"
-      - name: Mount native DMG; verify ZIP contains same native build
-        if: matrix.platform == 'darwin'
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          dmg="$PWD/apps/desktop/release/DUYA-$DUYA_VERSION-$CANDIDATE_ARCH.dmg"
-          zip="$PWD/apps/desktop/release/DUYA-$DUYA_VERSION-$CANDIDATE_ARCH.zip"
-          test -s "$dmg"
-          test -s "$zip"
-          # Existing gate mounts, copies, checks version/architecture and
-          # launches the actual DMG with protected embedded Kernel.
-          bash apps/desktop/scripts/check-macos-dmg.sh "$dmg" "$CANDIDATE_ARCH"
-          # Verify the secondary ZIP's actual extracted application against the
-          # exact same built bundle, then independently run it.
-          if [[ "$CANDIDATE_ARCH" == arm64 ]]; then
-            built="$PWD/apps/desktop/release/mac-arm64/DUYA.app"
-            native=arm64
-          else
-            built="$PWD/apps/desktop/release/mac/DUYA.app"
-            native=x86_64
-          fi
-          mkdir "$RUNNER_TEMP/zip-root"
-          ditto -x -k "$zip" "$RUNNER_TEMP/zip-root"
-          app="$RUNNER_TEMP/zip-root/DUYA.app"
-          resources="$app/Contents/Resources"
-          main="$app/Contents/MacOS/DUYA"
-          test -x "$main"
-          test "$(lipo -archs "$main")" = "$native"
-          test "$(lipo -archs "$resources/bin/duya-kerneld")" = "$native"
-          diff -qr "$built" "$app"
-          node apps/desktop/scripts/verify-packaged-parity.mjs --platform darwin --arch "$CANDIDATE_ARCH" --resources "$resources"
-          node scripts/check-release-version.mjs --phase artifact --component desktop --platform darwin --arch "$CANDIDATE_ARCH" --version "$DUYA_VERSION" --artifact "$zip" --resources "$resources"
-          cmp "$resources/bin/kernel-candidate.json" apps/desktop/dist-electron/bin/kernel-candidate.json
-          DUYA_SMOKE_BINARY="$main" node --input-type=module -e 'process.argv[2] = process.env.DUYA_SMOKE_BINARY; await import("./apps/desktop/scripts/smoke-release-preflight.mjs"); process.exit(0)'
-          echo "PASS: native DMG and ZIP smoke; no Developer ID or notarization asserted"
-          mkdir "$RUNNER_TEMP/candidate"
-          cp "$dmg" "$zip" "$RUNNER_TEMP/candidate/"
-      - name: Record exact candidate receipts and checksums
-        run: |
-          set -euo pipefail
-          cp apps/desktop/dist-electron/bin/kernel-candidate.json "$RUNNER_TEMP/candidate/"
-          cd "$RUNNER_TEMP/candidate"
-          # shasum is available on both GitHub-hosted Ubuntu and macOS.
-          shasum -a 256 DUYA-* > SHA256SUMS
-          shasum -a 256 -c SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-candidate-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
-          path: ${{ runner.temp }}/candidate/
+          name: desktop-0.1.3-verified-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: staged/
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
