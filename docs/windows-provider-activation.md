@@ -183,3 +183,15 @@ Signed executable trust alone cannot authenticate adjacent worker JS or the
 provider manifest. The product still needs a publisher-signed manifest/catalog
 covering all exact retained payload bytes, approved production pin/credential,
 and the gated scheduler/provider integration.
+
+### Exact manifest authentication primitive
+
+A separate catalog verifier authenticates the retained `provider-runtime.json`
+bytes against a retained signed catalog. It calculates both a raw SHA-256 and
+the Windows SHA-256 catalog hash, requires equality (no excluded data),
+selects exactly one matching catalog member, and checks both catalog trust and
+membership with the same approved validated signer. The signed manifest can
+then bind every listed executable, JS and license file by exact byte digest.
+The test-only fixture signs a SHA-256 catalog of opaque JSON and rejects edited
+JSON, unsigned catalog, wrong-pin/untrusted signer, and an unrelated signed
+catalog. Product launch and final release catalog generation are still gated.

@@ -53,6 +53,7 @@ jobs:
       - name: Confirm product Serve remains unavailable and IPC diagnostic works
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --test windows_daemon_preflight
       - name: Verify native Authenticode and exact publisher certificate pin
+        timeout-minutes: 6
         shell: pwsh
         run: kernel/crates/kernel-local-ipc/tests/fixtures/windows-publisher-fixture.ps1 -TargetTriple "${{ matrix.triple }}"
       - name: Check authenticated owner connection to actual host wire protocol
