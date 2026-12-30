@@ -41,6 +41,7 @@ public static class AppContainerBoundaryFixture {
 
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)] static extern int CreateAppContainerProfile(string name,string title,string desc,IntPtr caps,uint count,out IntPtr sid);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)] static extern int DeleteAppContainerProfile(string name);
+    [DllImport("userenv.dll",CharSet=CharSet.Unicode)] static extern int GetAppContainerFolderPath(string sid,out IntPtr path);
     [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int kind,IntPtr value,uint size,out uint returned);
@@ -60,13 +61,22 @@ public static class AppContainerBoundaryFixture {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
 
     static void Check(bool success,string phase) {
-        if(!success) throw new Win32Exception(Marshal.GetLastWin32Error(),phase);
+        if(!success) {
+            int e=Marshal.GetLastWin32Error();
+            throw new Win32Exception(e,phase+" (Win32 "+e+": "+new Win32Exception(e).Message+")");
+        }
     }
     public static string NewProfile(string name) {
         IntPtr sid;
         int hr=CreateAppContainerProfile(name,name,"Duya disposable boundary fixture",IntPtr.Zero,0,out sid);
         if(hr!=0)Marshal.ThrowExceptionForHR(hr);
         try{return new SecurityIdentifier(sid).Value;}finally{FreeSid(sid);}
+    }
+    public static string ProfileFolder(string sid) {
+        IntPtr path;
+        int hr=GetAppContainerFolderPath(sid,out path);
+        if(hr!=0)Marshal.ThrowExceptionForHR(hr);
+        try{return Marshal.PtrToStringUni(path);}finally{Marshal.FreeCoTaskMem(path);}
     }
     public static void RemoveProfile(string name) {
         int hr=DeleteAppContainerProfile(name);
