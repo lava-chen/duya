@@ -123,7 +123,10 @@ jobs:
               '.sourceCommit == $sha and (.platform + "-" + .arch) == $target' \
               "$dir/dist-electron/bin/kernel-candidate.json"
             if [[ "$target" == linux-* ]]; then
-              cp "$dir/release/DUYA-$version-amd64.deb" "$dir/release/DUYA-$version-x86_64.rpm" staging/
+              # RPMs from the generic desktop builder are intentionally NOT
+              # added to any release draft. The dedicated protected RPM signer
+              # produces a verified, separately approved RPM release candidate.
+              cp "$dir/release/DUYA-$version-amd64.deb" staging/
             else
               cp "$dir/release/DUYA-$version-${target#darwin-}."{zip,dmg} staging/
             fi
