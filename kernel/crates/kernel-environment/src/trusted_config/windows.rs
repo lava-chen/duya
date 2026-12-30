@@ -34,7 +34,7 @@ use windows_sys::Win32::{
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ,
         FILE_TYPE_DISK, FILE_WRITE_DATA, GetDriveTypeW, GetFileInformationByHandle, GetFileType,
         GetFinalPathNameByHandleW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        READ_CONTROL, VOLUME_NAME_GUID,
+        READ_CONTROL, VOLUME_NAME_GUID, VOLUME_NAME_DOS,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -347,6 +347,63 @@ impl WindowsInstallFile<'_> {
     pub fn file(&self) -> &File {
         &self.file
     }
+
+    /// Some Windows runtime loaders reject volume-GUID application names.
+    /// Derive an ordinary short local drive spelling *from this retained
+    /// handle*, not from a caller or environment. Both its logon-visible
+    /// spelling and the existing system-global drive object must reopen the
+    /// exact same canonical file identity. A non-administrator cannot define
+    /// a local DOS device whose name already exists globally; the retained
+    /// root/ancestor/file sharing rules still exclude filesystem substitution.
+    /// Keep this proof alive for the complete launch and worker lifetime.
+    pub fn verified_dos_launch_alias(&self) -> io::Result<PathBuf> {
+        let mut buffer = vec![0_u16; 32768];
+        let count = unsafe { GetFinalPathNameByHandleW(
+            self.file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, VOLUME_NAME_DOS,
+        ) };
+        if count == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let count = count as usize;
+        // Expected actual prefix is \?\, with no UNC/network or device alias.
+        let prefix = [b'\\' as u16,b'\\' as u16,b'?' as u16,b'\\' as u16];
+        if count >= buffer.len() || count <= prefix.len() || !buffer[..count].starts_with(&prefix) {
+            return Err(denied("installed runtime lacks a verified ordinary drive alias"));
+        }
+        use std::os::windows::ffi::OsStringExt;
+        let dos = PathBuf::from(std::ffi::OsString::from_wide(&buffer[prefix.len()..count]));
+        let _ = state_components(&dos)?;
+        // Conventional Node execution needs an ordinary, unambiguous short
+        // path. Reject unsupported long names rather than dropping verbatim
+        // path validation or choosing an alternate binary.
+        if dos.as_os_str().encode_wide().count() >= 260 {
+            return Err(denied("verified Node launch path exceeds ordinary Win32 limit"));
+        }
+        let mut global = vec![92_u16, 92, 63, 92]; // Win32 GLOBALROOT escape
+        global.extend("GLOBALROOT".encode_utf16());
+        global.push(92);
+        global.extend("GLOBAL??".encode_utf16());
+        global.push(92);
+        global.extend(dos.as_os_str().encode_wide());
+        let global = PathBuf::from(std::ffi::OsString::from_wide(&global));
+        let expected = native_file_id(&self.file)?;
+        for alias in [&dos, &global] {
+            let handle = open_regular_at(alias)?;
+            check_regular_identity(&handle, &self.path, AclPolicy::InstallFile)?;
+            if native_file_id(&handle)? != expected {
+                return Err(denied("installed launch alias changed file identity"));
+            }
+        }
+        Ok(dos)
+    }
+}
+
+fn native_file_id(file: &File) -> io::Result<(u32,u32,u32)> {
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
 }
 
 fn check_regular_identity(file: &File, expected: &Path, policy: AclPolicy) -> io::Result<()> {
@@ -1196,6 +1253,13 @@ mod tests {
         // The actual command uses the GUID-backed checked path, no second
         // drive-letter resolution, while all verified handles remain held.
         let output = std::process::Command::new(image.path())
+            .args(["--exact", "trusted_config::windows::tests::install_child_launch_fixture", "--nocapture"])
+            .env("DUYA_NATIVE_PINNED_LAUNCH_FIXTURE", "1")
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("retained Windows image launched"));
+        let dos = image.verified_dos_launch_alias().unwrap();
+        let output = std::process::Command::new(&dos)
             .args(["--exact", "trusted_config::windows::tests::install_child_launch_fixture", "--nocapture"])
             .env("DUYA_NATIVE_PINNED_LAUNCH_FIXTURE", "1")
             .output().unwrap();

@@ -109,14 +109,17 @@ impl InstalledProviderRoot {
             return Err(io::Error::other("incomplete signed package payload proof"));
         }
         let exact = |name: &str| held.iter().find(|file| file.path().file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|file| file.path().to_path_buf())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name)))
             .ok_or_else(|| io::Error::other("missing signed package runtime file"));
-        let bridge_path = exact("duya-model-provider-bridge.exe")?;
-        let node_path = exact("node.exe")?;
+        let bridge_path = exact("duya-model-provider-bridge.exe")?.path().to_path_buf();
+        // The verified native bridge starts on the retained volume GUID path.
+        // Node's Windows process loader rejects that spelling; supply only
+        // the tracked file's same-identity ordinary fixed-drive alias.
+        let node_path = exact("node.exe")?.verified_dos_launch_alias()?;
         let worker_path = exact(match layout {
             PackageLayout::Desktop => "provider-worker.cjs",
             PackageLayout::Cli => "provider-worker.js",
-        })?;
+        })?.verified_dos_launch_alias()?;
         Ok(VerifiedProviderPackage {
             layout, publisher, bridge_path, node_path, worker_path,
             _manifest: manifest, _catalog: catalog, _files: held,
@@ -142,6 +145,16 @@ impl<'a> VerifiedProviderPackage<'a> {
     /// process generation retains the proof until it is destroyed; no caller
     /// may substitute an executable, Node binary, worker or environment.
     pub(crate) fn launch(self) -> io::Result<VerifiedProviderBridge<'a>> {
+        // Confirm the same global/local aliases immediately before creating
+        // the retained bridge process, in addition to the earlier byte proof.
+        for expected in [&self.node_path, &self.worker_path] {
+            let name = expected.file_name().ok_or_else(|| io::Error::other("missing signed launch name"))?;
+            let held = self._files.iter().find(|file| file.path().file_name() == Some(name))
+                .ok_or_else(|| io::Error::other("missing retained Node launch file"))?;
+            if held.verified_dos_launch_alias()? != *expected {
+                return Err(io::Error::other("signed Node launch alias changed"));
+            }
+        }
         let mut command = Command::new(&self.bridge_path);
         command.arg(&self.node_path).arg(&self.worker_path).env_clear().stdout(Stdio::null());
         #[cfg(test)]

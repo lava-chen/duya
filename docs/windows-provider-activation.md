@@ -260,3 +260,19 @@ while an admitted Echo actor executes and commits; the separate signed
 provider fixture uses scheduler-created actors with an exact model grant
 versus a grantless negative actor. This is not generic third-party Harness
 admission or a Windows sandbox.
+
+### Verified Node runtime launch alias
+
+The native integration fixture found a Windows Node process-spawn
+`ERROR_INVALID_PARAMETER (87)` with the volume-GUID executable spelling,
+before any configured provider request. Native bridge process creation keeps
+the canonical GUID path. Node and the worker may use an ordinary short
+fixed-drive spelling only if derived from the retained file handle, validated
+against the same canonical volume and file ID through both the local
+spelling and system-global `GLOBALROOT\GLOBAL??` drive object, and rechecked
+immediately before bridge creation. The canonical file and ancestor handles
+stay retained throughout the generation. No arbitrary PATH/drive substitution
+or network/device fallback is permitted. Windows documentation notes that a
+non-LocalSystem caller cannot define a local DOS name already existing in
+the global namespace ([Microsoft naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/defining-an-ms-dos-device-name)).
+Unfamiliar or long ordinary paths fail closed.
