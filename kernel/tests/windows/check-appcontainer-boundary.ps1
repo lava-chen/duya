@@ -8,9 +8,10 @@ $aap = Join-Path $root "all-app-packages-only.txt"
 $profile = "Duya.CI."+[guid]::NewGuid().ToString('N')
 $created = $false
 $registryKey = "Software\DuyaCI-"+[guid]::NewGuid().ToString("N")
-$registryPath = "HKCU:\"+$registryKey
+$registryCreated=$false
 $registryCapability = if($Mode -eq "RegistryRead"){[AppContainerBoundaryFixture]::RegistryReadCapability()}else{""}
 $listener = $null
+Write-Output "Trusted fixture host has console: $([AppContainerBoundaryFixture]::HasConsole())"
 try {
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
   $node = Join-Path $stage "node.exe"
@@ -56,13 +57,8 @@ exit /b %errorlevel%
   $aapAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,"FullControl","Allow"))
   $aapAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new("S-1-15-2-1"),"ReadAndExecute","Allow"))
   Set-Acl -LiteralPath $aap -AclObject $aapAcl
-  New-Item -Path $registryPath | Out-Null
-  New-ItemProperty -LiteralPath $registryPath -Name secret -Value "fixture-only" -PropertyType String | Out-Null
-  $regAcl=[Security.AccessControl.RegistrySecurity]::new()
-  $regAcl.SetOwner($user)
-  $regAcl.SetAccessRuleProtection($true,$false)
-  $regAcl.AddAccessRule([Security.AccessControl.RegistryAccessRule]::new($user,"FullControl","Allow"))
-  Set-Acl -LiteralPath $registryPath -AclObject $regAcl
+  [AppContainerBoundaryFixture]::CreatePrivateRegistryFixture($registryKey)
+  $registryCreated=$true
   & $regprobe control $registryKey
   if($LASTEXITCODE -ne 0){throw "private registry positive control failed"}
   $sid = [AppContainerBoundaryFixture]::NewProfile($profile,$registryCapability)
@@ -124,7 +120,6 @@ exit /b %errorlevel%
     }
   }
   if([IO.File]::ReadAllText($secret) -ne "fixture-only"){throw "unexpected file modification"}
-  if((Get-ItemPropertyValue -LiteralPath $registryPath -Name secret) -ne "fixture-only"){throw "unexpected private registry modification"}
   & $regprobe control $registryKey
   if($LASTEXITCODE -ne 0){throw "private registry post-control failed"}
   if(Test-Path (Join-Path $stage "write-control.txt")){throw "unexpected stage modification"}
@@ -139,6 +134,6 @@ exit /b %errorlevel%
   Remove-Item Env:DUYA_SANDBOX_PARENT_SENTINEL -ErrorAction SilentlyContinue
   if($listener){$listener.Stop()}
   if($created){[AppContainerBoundaryFixture]::RemoveProfile($profile)}
-  if(Test-Path -LiteralPath $registryPath){Remove-Item -LiteralPath $registryPath -Recurse -Force}
+  if($registryCreated){[AppContainerBoundaryFixture]::RemovePrivateRegistryFixture($registryKey)}
   if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
 }

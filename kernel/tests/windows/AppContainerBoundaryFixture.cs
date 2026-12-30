@@ -52,6 +52,12 @@ public static class AppContainerBoundaryFixture {
     [DllImport("userenv.dll",CharSet=CharSet.Unicode)] static extern int GetAppContainerFolderPath(string sid,out IntPtr path);
     [DllImport("kernelbase.dll",SetLastError=true,CharSet=CharSet.Unicode)] static extern bool DeriveCapabilitySidsFromName(string name,out IntPtr groups,out uint groupCount,out IntPtr caps,out uint capCount);
     [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr ptr);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string descriptor,uint revision,out IntPtr security,out uint size);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode)] static extern int RegCreateKeyExW(IntPtr parent,string path,uint reserved,string cls,uint options,uint access,ref SecurityAttributes security,out IntPtr key,out uint disposition);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode)] static extern int RegSetValueExW(IntPtr key,string name,uint reserved,uint type,byte[] bytes,uint length);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode)] static extern int RegDeleteTreeW(IntPtr parent,string path);
+    [DllImport("advapi32.dll")] static extern int RegCloseKey(IntPtr key);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern uint GetConsoleProcessList([Out] uint[] processes,uint count);
     [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int kind,IntPtr value,uint size,out uint returned);
@@ -77,6 +83,38 @@ public static class AppContainerBoundaryFixture {
             int e=Marshal.GetLastWin32Error();
             throw new Win32Exception(e,phase+" (Win32 "+e+": "+new Win32Exception(e).Message+")");
         }
+    }
+    public static bool HasConsole(){return GetConsoleProcessList(new uint[1],1)>0;}
+    static readonly IntPtr CurrentUser=new IntPtr(unchecked((int)0x80000001));
+    static void CheckFixtureKey(string path){
+        if(!System.Text.RegularExpressions.Regex.IsMatch(path,@"^Software\\DuyaCI-[0-9a-f]{32}$"))
+            throw new InvalidOperationException("not the exact disposable registry key");
+    }
+    public static void CreatePrivateRegistryFixture(string path){
+        CheckFixtureKey(path);
+        string sid=WindowsIdentity.GetCurrent().User.Value;
+        IntPtr descriptor=IntPtr.Zero,key=IntPtr.Zero;uint size,disposition=0;
+        bool complete=false;
+        Check(ConvertStringSecurityDescriptorToSecurityDescriptorW("O:"+sid+"D:P(A;;KA;;;"+sid+")",1,out descriptor,out size),"synthetic private registry DACL");
+        try{
+            var security=new SecurityAttributes{size=(uint)Marshal.SizeOf(typeof(SecurityAttributes)),descriptor=descriptor,inherit=0};
+            int result=RegCreateKeyExW(CurrentUser,path,0,null,0,0xF003F,ref security,out key,out disposition);
+            if(result!=0)throw new Win32Exception(result,"create private registry fixture");
+            if(disposition!=1)throw new InvalidOperationException("existing synthetic registry key refused");
+            byte[] value=Encoding.Unicode.GetBytes("fixture-only\0");
+            result=RegSetValueExW(key,"secret",0,1,value,(uint)value.Length);
+            if(result!=0)throw new Win32Exception(result,"write private registry fixture");
+            complete=true;
+        }finally{
+            if(key!=IntPtr.Zero)RegCloseKey(key);
+            if(!complete&&disposition==1)RegDeleteTreeW(CurrentUser,path);
+            LocalFree(descriptor);
+        }
+    }
+    public static void RemovePrivateRegistryFixture(string path){
+        CheckFixtureKey(path);
+        int result=RegDeleteTreeW(CurrentUser,path);
+        if(result!=0&&result!=2)throw new Win32Exception(result,"cleanup exact registry fixture");
     }
     // Use only the OS-derived application-capability SID. No group SID,
     // guessed capability, external network capability, or added ACL is used.
