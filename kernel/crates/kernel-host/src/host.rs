@@ -201,6 +201,8 @@ pub struct KernelHost {
     #[cfg(windows)]
     windows_revoked_harnesses: DashSet<String>,
     #[cfg(windows)]
+    windows_artifact_gates: DashMap<String, Arc<WindowsLaunchGate>>,
+    #[cfg(windows)]
     windows_lpac_slot: Arc<tokio::sync::Mutex<()>>,
     background_processes: DashMap<String, BackgroundProcess>,
     background_shutdown: CancellationToken,
@@ -250,6 +252,8 @@ impl KernelHost {
             windows_admitted_actors: DashMap::new(),
             #[cfg(windows)]
             windows_revoked_harnesses: DashSet::new(),
+            #[cfg(windows)]
+            windows_artifact_gates: DashMap::new(),
             #[cfg(windows)]
             windows_lpac_slot: Arc::new(tokio::sync::Mutex::new(())),
             background_processes: DashMap::new(),
@@ -1059,16 +1063,30 @@ impl KernelHost {
     /// Native owner must revoke before persisting disable and await actual
     /// generation exit separately before claiming the process stopped.
     #[cfg(windows)]
-    pub fn revoke_windows_scoped_harness(&self,id:&str){
+    pub fn revoke_windows_scoped_harness(&self,id:&str)->Vec<String>{
         self.windows_revoked_harnesses.insert(id.to_string());
+        let gate=self.windows_artifact_gates.entry(id.to_string()).or_insert_with(||Arc::new(WindowsLaunchGate::new())).clone();
+        gate.revoke();
         let admissions:Vec<_>=self.windows_admitted_actors.iter().filter_map(|entry|match &entry.launch{
             WindowsActorLaunch::Lpac{approval:Some(approval),..} if approval.preview().id==id=>Some((entry.key().clone(),entry.gate.clone())),
             _=>None,
         }).collect();
+        let mut actors=Vec::new();
         for (actor,gate) in admissions {
             gate.revoke();
             self.windows_admitted_actors.remove_if(&actor,|_,current|Arc::ptr_eq(&current.gate,&gate));
+            actors.push(actor);
         }
+        actors
+    }
+    #[cfg(windows)]
+    pub async fn await_windows_scoped_exit(&self,actors:&[String],timeout:Duration)->bool{
+        tokio::time::timeout(timeout,async{
+            loop{
+                if actors.iter().all(|actor|!self.actor_processes.contains_key(actor)&&!self.active.contains_key(actor)){break;}
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        }).await.is_ok()
     }
 
     #[cfg(all(windows,feature="windows-runtime-fixture"))]
@@ -1083,7 +1101,11 @@ impl KernelHost {
     #[cfg(windows)]
     async fn admit_windows_actor(&self,actor_id:&str,model_resource:Option<String>,launch:WindowsActorLaunch)->Result<(),KernelError>{
         let actor=self.storage.get_actor(actor_id)?.ok_or_else(||KernelError::new(KernelErrorCode::ActorNotFound,"Windows actor missing"))?;
-        let admission=WindowsActorAdmission{launch,model_resource,gate:Arc::new(WindowsLaunchGate::new())};
+        let gate=match &launch{
+            WindowsActorLaunch::Lpac{approval:Some(approval),..}=>self.windows_artifact_gates.entry(approval.preview().id.clone()).or_insert_with(||Arc::new(WindowsLaunchGate::new())).clone(),
+            _=>Arc::new(WindowsLaunchGate::new()),
+        };
+        let admission=WindowsActorAdmission{launch,model_resource,gate};
         if !self.windows_scope_valid(&actor,&admission)||!matches!(actor.status,ActorStatus::Created|ActorStatus::Parked){
             return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows actor scope invalid"));
         }

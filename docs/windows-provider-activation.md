@@ -347,3 +347,42 @@ third-party permissions or headless installation. The loopback test requires
 unrestricted pre/post connections to the same listening port and no accepted
 connection from the restricted process; a synthetic test timeout is not
 treated as proof of denial. Neither profile activates product Serve.
+
+
+### Selected scope and limitations (native development branch)
+
+The selected minimum Windows process profile is **LPAC with exactly the
+OS-derived `registryRead` capability**, not ordinary AppContainer and not
+zero-capability LPAC. Stock Node requires Winsock initialization; native
+probes established zero-cap LPAC fails before JS, while the exact selected
+profile passes both x64 and ARM64. A trusted dedicated invisible-console
+broker is required; the restricted child cannot rely on a GUI parent's
+nonexistent console or the user's ambient console. No default unconfined
+fallback is allowed. `registryRead` is an explicit platform privilege;
+it does not imply arbitrary private HKCU key, direct file, network or
+process access. The validated native tests cover these exact negative
+controls, and the scheduler uses the real Harness SDK and actor lease.
+
+The native private approval store is a fresh-only, single-bundled-mjs
+subset of the existing Harness format. It rehashes the exact reviewed
+manifest and entry under retained handles, writes the private receipt
+last, and rejects disabled, malformed or changed records. Disable is
+append-only within this profile; no silent re-enable by removing a marker.
+The trusted owner must serialize review/confirmation with native admission,
+revoke the receipt's shared launch gate for all associated Actors, publish
+the marker durably, and await exact owned generation exit before reporting
+stop. A partial marker or import must fail closed. File sync is not a claim
+about untested storage power-loss behavior. A separately approved direct
+model route is a session capability, not part of the package trust receipt.
+
+Threat boundary: this protects native Kernel state and approved artifacts
+from LPAC actors and other untrusted Windows principals, not from malicious
+**unrestricted code running under the same Windows account** or OS
+administrators. Those trusted principals can modify their own persisted
+files when locks are not retained. No durable signature or hostile-account
+anti-tamper guarantee is inferred from NTFS ACLs. Main must never expose
+native approval/path/grant calls directly to an arbitrary renderer or
+remote WebSocket. Product Serve and unsupported capability paths remain
+closed until independent installed activation, authority, and recovery
+checks pass. Disposable test-publisher signing is not official Authenticode
+trust and cannot be included in a public release.

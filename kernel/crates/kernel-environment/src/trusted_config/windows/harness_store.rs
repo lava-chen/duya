@@ -32,6 +32,9 @@ pub struct WindowsHarnessPreview {
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt { schema:u32, enabled:bool, preview:WindowsHarnessPreview }
+#[derive(Clone,Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct WindowsHarnessListEntry {pub preview:WindowsHarnessPreview,pub enabled:bool}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
 struct Manifest {
@@ -120,10 +123,12 @@ fn exact_entries(root:&WindowsInstallRoot,entry:&str,installed:bool)->io::Result
 }
 fn capture(root:&WindowsInstallRoot,installed:bool)->io::Result<(WindowsHarnessPreview,Vec<u8>,Vec<u8>)>{
     let manifest_file=root.acquire_file(Path::new(MANIFEST))?;
+    if installed{check_state_file(manifest_file.file(),manifest_file.path())?;}
     let manifest_bytes=read_checked(&manifest_file,MANIFEST_LIMIT)?;
     let (manifest,entry,requests_default_model)=validate_manifest(&manifest_bytes)?;
     exact_entries(root,&entry,installed)?;
     let bundle_file=root.acquire_file(Path::new(&entry))?;
+    if installed{check_state_file(bundle_file.file(),bundle_file.path())?;}
     let bundle=read_checked(&bundle_file,BUNDLE_LIMIT)?;
     // Exact stable two-file subset of inspectLocalHarnessArtifact: sorted
     // relative path component JSON, NUL, then raw SHA256(content).
@@ -189,6 +194,26 @@ impl<'a> WindowsHarnessStore<'a>{
         let root=WindowsInstallRoot::acquire(source)?;
         capture(&root,false).map(|(preview,_,_)|preview)
     }
+    /// Enumerate only the private native receipt namespace. Unfamiliar or
+    /// partially published state is an explicit error, never an enabled
+    /// artifact. Identity is receipt ID, not a possibly ambiguous label.
+    pub fn list(&self)->io::Result<Vec<WindowsHarnessListEntry>>{
+        let mut result=Vec::new();
+        let mut names=BTreeSet::new();
+        for entry in std::fs::read_dir(self.root.path())?{
+            if result.len()>=1024{return Err(denied("Windows Harness store entry limit"));}
+            let name=entry?.file_name().into_string().map_err(|_|denied("invalid Windows Harness store name"))?;
+            if name.len()!=66||!name.starts_with("h-")||!name[2..].bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){return Err(denied("unexpected Windows Harness store entry"));}
+            let root=WindowsInstallRoot{retained:checked_child(&self.root,&name,false,false)?};
+            let receipt=load_receipt(&root)?;
+            if dir_name(&receipt.preview.id)?!=name{return Err(denied("Windows Harness receipt ID directory mismatch"));}
+            let (_,receipt)=self.open_record(&receipt.preview.id)?;
+            if !names.insert(receipt.preview.harness_name.clone()){return Err(denied("ambiguous Windows Harness name"));}
+            result.push(WindowsHarnessListEntry{preview:receipt.preview,enabled:receipt.enabled});
+        }
+        result.sort_by(|a,b|a.preview.id.cmp(&b.preview.id));
+        Ok(result)
+    }
     /// Native trusted owner calls only after confirmation of the exact
     /// preview. No existing ID is overwritten. A partial failure has no
     /// approval receipt and remains quarantined, never auto-repaired.
@@ -196,6 +221,9 @@ impl<'a> WindowsHarnessStore<'a>{
         let source=WindowsInstallRoot::acquire(source)?;
         let (actual,manifest,bundle)=capture(&source,false)?;
         if &actual!=expected{return Err(denied("Windows Harness changed after approval"));}
+        if self.list()?.iter().any(|item|item.preview.id==actual.id||item.preview.harness_name==actual.harness_name){
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists,"Windows Harness identity or name already registered"));
+        }
         let root=checked_child(&self.root,&dir_name(&actual.id)?,true,true)?;
         write_new(&root,MANIFEST,&manifest)?;
         write_new(&root,&actual.entry,&bundle)?;
@@ -263,6 +291,7 @@ impl WindowsApprovedHarness{
     /// approved publisher's Node image and trusted LPAC broker admission.
     pub fn entry(&self)->io::Result<WindowsInstallFile<'_>>{
         let file=self.root.acquire_file(Path::new(&self.preview.entry))?;
+        check_state_file(file.file(),file.path())?;
         let actual:[u8;32]=Sha256::digest(read_checked(&file,BUNDLE_LIMIT)?).into();
         if actual!=self.preview.entry_sha256{
             return Err(denied("Windows approved Harness entry digest mismatch"));
@@ -297,6 +326,9 @@ mod tests {
         assert!(store.install(&source_path,&wrong).is_err());
         assert_eq!(store.install(&source_path,&preview).unwrap(),preview);
         assert!(store.install(&source_path,&preview).is_err());
+        std::fs::write(source.path().join(MANIFEST),serde_json::to_vec(&manifest("example.other",serde_json::json!({}))).unwrap()).unwrap();
+        let other=WindowsHarnessStore::inspect(&source_path).unwrap();
+        assert!(store.install(&source_path,&other).is_err(),"duplicate selection name must be rejected");
         let approved=store.open_approved(&preview.id).unwrap();
         assert!(approved.entry().is_ok());
         drop(approved);
@@ -306,6 +338,34 @@ mod tests {
         let state=WindowsStateRoot::acquire(&state_path).unwrap();
         let lease=state.acquire_instance_lease().unwrap();
         let store=WindowsHarnessStore::open(&lease).unwrap();
+        assert!(store.open_approved(&preview.id).is_err());
+    }
+    #[test]
+    fn rejects_dormant_payload_acl_regression_and_partial_disable(){
+        let fixture=tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+        let source_path=fixture.path().join("source");
+        let source=WindowsStateRoot::create_new(&source_path).unwrap();
+        let state_path=fixture.path().join("state");
+        let state=WindowsStateRoot::create_new(&state_path).unwrap();
+        write_new(&source,MANIFEST,&serde_json::to_vec(&manifest("example.echo",serde_json::json!({}))).unwrap()).unwrap();
+        write_new(&source,"echo.mjs",b"export const echo=true;").unwrap();
+        let preview=WindowsHarnessStore::inspect(&source_path).unwrap();
+        let lease=state.acquire_instance_lease().unwrap();
+        let store=WindowsHarnessStore::open(&lease).unwrap();
+        store.install(&source_path,&preview).unwrap();
+        let root=state_path.join("windows-harnesses").join(dir_name(&preview.id).unwrap());
+        // Same-account administrator changes the dormant bundle's ACL.
+        // The private approval path must reject even otherwise read-only
+        // public ACLs (not just other-principal write permissions).
+        let output=std::process::Command::new("icacls.exe").arg(root.join(&preview.entry)).args(["/grant","*S-1-1-0:(R)"]).output().unwrap();
+        assert!(output.status.success(),"fixture ACL setup failed");
+        assert!(store.open_approved(&preview.id).is_err());
+        let output=std::process::Command::new("icacls.exe").arg(root.join(&preview.entry)).args(["/remove:g","*S-1-1-0"]).output().unwrap();
+        assert!(output.status.success());
+        assert!(store.open_approved(&preview.id).is_ok());
+        // Corrupt marker simulates process interruption while publishing.
+        let record=checked_child(&store.root,&dir_name(&preview.id).unwrap(),false,false).unwrap();
+        write_new(&record,DISABLED,b"partial marker").unwrap();
         assert!(store.open_approved(&preview.id).is_err());
     }
     #[test]

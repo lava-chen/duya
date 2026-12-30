@@ -56,8 +56,11 @@ async fn approved_artifact_runs_only_exact_actor_and_native_revocation_blocks_re
             assert_ne!(actor.status,ActorStatus::Failed);tokio::time::sleep(Duration::from_millis(50)).await;}
     }).await.unwrap();
     assert_eq!(storage.read_journal("approved-actor",0,false).unwrap().iter().filter(|e|e.event_type=="fixture.echo").count(),1);
-    host.revoke_windows_scoped_harness(&reviewed.id);
+    host.admit_windows_scoped_actor("revoked-actor",None,approved.clone(),stage.clone(),broker.clone()).await.unwrap();
+    let actors=host.revoke_windows_scoped_harness(&reviewed.id);
+    assert!(actors.iter().any(|actor|actor=="revoked-actor"));
     artifacts.disable(&reviewed.id).unwrap();
+    assert!(host.await_windows_scoped_exit(&actors,Duration::from_secs(5)).await);
     assert!(approved.verify_enabled().is_err());
     assert!(host.admit_windows_scoped_actor("revoked-actor",None,approved,stage,broker).await.is_err());
     assert_eq!(storage.get_actor("revoked-actor").unwrap().unwrap().lease_epoch,0);
