@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"example.scoped-echo","version":"1.0.0","name":"Scoped Echo","agent":{"name":"Scoped Echo","harnessName":"scoped-echo","version":"1.0.0","trustTier":"in-process-trusted","entrypoint":{"program":"node","args":["./echo.mjs"]},"protocol":{"id":"example.echo/v1"}}}

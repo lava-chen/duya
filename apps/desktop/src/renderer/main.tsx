@@ -5,6 +5,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { ProductHost } from "@duya/client/host";
 import { bridge, connect } from "./host";
+import {WindowsScopedWorkbench} from "./windows-scoped-workbench";
 
 
 const mount = document.getElementById("root");
@@ -19,8 +20,10 @@ function render(installedAppControl = false) {
     pluginService={window.duyaHost?.pluginService} marketplaceSkillMounts={window.duyaHost?.marketplaceSkillMounts}
     bundledPlugins={bundledPlugins} />);
 }
-render();
-void window.duyaHost?.app.getMeta().then(({ platform, installedAppControl }) => {
+const scoped=window.duyaHost?.windowsScopedHarness;
+if(!scoped)render();
+void window.duyaHost?.app.getMeta().then(({ platform, installedAppControl,windowsScopedHarnessSupport }) => {
   document.documentElement.dataset.duyaWindowPlatform = platform;
-  if (installedAppControl === true) render(true);
-}).catch(() => {});
+  if(scoped&&windowsScopedHarnessSupport===true)root.render(<WindowsScopedWorkbench port={scoped}/>);
+  else if(scoped||installedAppControl===true)render(installedAppControl===true);
+}).catch(() => {if(scoped)render();});

@@ -1,4 +1,4 @@
-import type { WireFrame } from "@duya-ai/protocol";
+import type { ActorRecord, JournalEvent, WireFrame } from "@duya-ai/protocol";
 import type { ModelCatalogPort } from "@duya-ai/client-sdk/models";
 import type { CreateSessionInput, SessionPort } from "@duya/plugin/session";
 import type { InstalledAppPort, RemoteMcpPort } from "@duya/client/host";
@@ -60,7 +60,31 @@ export interface LocalHarnessPort {
   sync(): Promise<{ registered: string[]; unregistered: string[]; defaultHarnessName: string | null }>;
 }
 
+/** Deliberately narrower Windows-native Harness workbench; no raw
+ * native pipe/transport, workspace, arbitrary grant or program is exposed. */
+export interface WindowsScopedArtifact {
+  id:string;name:string;version:string;harnessName:string;protocol:string;integrity:string;requestsDefaultModel:boolean;
+}
+export interface WindowsScopedModel {resource:string;model:string;protocol:string}
+export interface WindowsScopedSnapshot {
+  harnesses:Array<{preview:WindowsScopedArtifact;enabled:boolean}>;
+  models:WindowsScopedModel[];
+  actors:ActorRecord[];
+}
+export interface WindowsScopedHarnessPort {
+  snapshot():Promise<WindowsScopedSnapshot>;
+  install():Promise<WindowsScopedArtifact|null>;
+  disable(id:string):Promise<boolean>;
+  configureModel(input:{protocol:"openai"|"anthropic";baseUrl:string;model:string;apiKey:string}):Promise<boolean>;
+  create(id:string,modelResource:string|null):Promise<{actor_id:string;status:string;cp_seq:number}|null>;
+  resume(actorId:string):Promise<boolean>;
+  send(actorId:string,text:string):Promise<void>;
+  watch(actorId:string):Promise<void>;
+  onJournal(callback:(actorId:string,event:JournalEvent)=>void):()=>void;
+}
+
 export interface DuyaHostApi {
+  windowsScopedHarness?:WindowsScopedHarnessPort;
   kernel: {
     getEndpoint(): Promise<DesktopKernelEndpoint>;
     restart(): Promise<DesktopKernelEndpoint>;
@@ -94,7 +118,7 @@ export interface DuyaHostApi {
   dialog: { pickDirectory(): Promise<string | null> };
   shell: { openExternal(url: string): Promise<void> };
   app: {
-    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; installedAppControl?: true; localHarnessDev: boolean; localHarnessSupport: boolean; localMarketplace: boolean }>;
+    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; installedAppControl?: true; windowsScopedHarnessSupport?:true; localHarnessDev: boolean; localHarnessSupport: boolean; localMarketplace: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
     runMenuAction(action: DesktopMenuAction): Promise<void>;
   };
@@ -108,6 +132,7 @@ export const ipc = {
   harnessList: "harnesses:list", harnessInstall: "harnesses:installWithDialog", harnessMutate: "harnesses:mutate",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
   ownerExchange: "kernel:ownerExchange", ownerClose: "kernel:ownerClose", ownerPush:"kernel:ownerPush",
+  windowsScopedCall:"windows-scoped:call", windowsScopedJournal:"windows-scoped:journal",
   modelCatalog: "models:catalog", modelCapabilities: "models:capabilities", modelEnabled: "models:enabled", modelActivate: "models:activate",
   marketplaceSkillMounts: "marketplace:skillMounts",
   harnessesInspect: "harnesses:inspect", harnessesInstall: "harnesses:install",

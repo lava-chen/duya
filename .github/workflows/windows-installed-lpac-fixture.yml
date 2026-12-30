@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/windows-installed-lpac-fixture.yml'
       - 'apps/desktop/scripts/smoke-installed-lpac-fixture.mjs'
+      - 'apps/desktop/scripts/smoke-installed-scoped-workbench.mjs'
   workflow_dispatch:
 
 permissions:
@@ -71,6 +72,39 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'approved independent fixture bundle failed' }
           "DUYA_TEST_OWNER_LPAC_BUNDLE=$bundle" >> $env:GITHUB_ENV
           "DUYA_TEST_OWNER_LPAC_DIGEST=$((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_ENV
+          # Independent consumer receives candidate SDK and protocol tarballs,
+          # not worktree imports or internal Duya source files.
+          $consumer=Join-Path $env:LOCALAPPDATA ("duya-sdk-consumer-"+[Guid]::NewGuid())
+          $packDir=Join-Path $consumer 'packages'
+          New-Item -ItemType Directory -Path $packDir -Force | Out-Null
+          npm pack -w @duya-ai/protocol --pack-destination $packDir
+          if ($LASTEXITCODE -ne 0) { throw 'protocol candidate pack failed' }
+          npm pack -w @duya-ai/harness-sdk --pack-destination $packDir
+          if ($LASTEXITCODE -ne 0) { throw 'SDK candidate pack failed' }
+          $esbuild=Join-Path $PWD 'node_modules/.bin/esbuild.cmd'
+          foreach($example in @('echo','model')) {
+            $src=Join-Path $consumer "$example.mjs"
+            Copy-Item -LiteralPath "docs/examples/windows-scoped-harness/$example/$example.mjs" -Destination $src
+            $artifact=Join-Path $consumer "artifact-$example"
+            New-Item -ItemType Directory -Path $artifact | Out-Null
+            Copy-Item -LiteralPath "docs/examples/windows-scoped-harness/$example/duya-plugin.json" -Destination $artifact
+          }
+          Push-Location $consumer
+          try {
+            npm init -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'independent consumer init failed' }
+            $protocolTar=(Get-ChildItem -LiteralPath $packDir -Filter '*protocol-*.tgz').FullName
+            $sdkTar=(Get-ChildItem -LiteralPath $packDir -Filter '*harness-sdk-*.tgz').FullName
+            npm install --offline --ignore-scripts --no-audit --no-fund $protocolTar $sdkTar
+            if ($LASTEXITCODE -ne 0) { throw 'independent SDK install failed' }
+            node -e 'if (!require.resolve("@duya-ai/harness-sdk").startsWith(process.cwd()+require("path").sep+"node_modules"))process.exit(1)'
+            if ($LASTEXITCODE -ne 0) { throw 'SDK resolved outside independent consumer' }
+            foreach($example in @('echo','model')) {
+              & $esbuild "$example.mjs" --bundle --platform=node --target=node22 --format=esm "--outfile=artifact-$example/$example.mjs"
+              if ($LASTEXITCODE -ne 0) { throw 'independent executable bundle failed' }
+            }
+          } finally { Pop-Location }
+          "DUYA_TEST_SCOPED_CONSUMER=$consumer" >> $env:GITHUB_ENV
       - name: Stage exact payload, use ephemeral fixture publisher, build and exercise installed Electron
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Not a disposable runner' }
@@ -107,9 +141,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'fixture packaging failed' }
             $version=(Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
             $installer="apps/desktop/release/DUYA.Setup.$version.$env:QA_ARCH.exe"
-            & apps/desktop/scripts/check-windows-nsis.ps1 -Installer $installer -Architecture $env:QA_ARCH -PackagingOnly -RequireOwnerPreflight -InstalledLpacFixture
+            & apps/desktop/scripts/check-windows-nsis.ps1 -Installer $installer -Architecture $env:QA_ARCH -PackagingOnly -RequireOwnerPreflight -InstalledScopedFixture
             if ($LASTEXITCODE -ne 0) { throw 'installed fixture failed' }
-            'PASS: disposable fixture-signed installed Electron/LPAC Echo; not normal product admission, not a commercial signature, not a release.' >> $env:GITHUB_STEP_SUMMARY
+            'PASS: disposable fixture-signed installed scoped workbench and independent SDK artifact; not a commercial signature, not a release.' >> $env:GITHUB_STEP_SUMMARY
           } finally {
             if ($cert) {
               foreach($store in @('TrustedPublisher','Root')) { certutil.exe -f -delstore $store $cert.Thumbprint }

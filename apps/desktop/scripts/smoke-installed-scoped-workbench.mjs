@@ -1,0 +1,125 @@
+// Real installed Windows Electron scoped workbench, independent candidate SDK
+// consumer, simulated native consent dialogs and controlled direct provider.
+// Never a commercial signature, public release, or external API claim.
+import assert from "node:assert/strict";
+import {mkdtemp,rm} from "node:fs/promises";
+import path from "node:path";
+import {createServer} from "node:http";
+import { _electron, expect } from "@playwright/test";
+import {finishReleaseSmoke} from "./release-smoke-teardown.mjs";
+assert.equal(process.platform,"win32");
+assert.equal(process.env.RUNNER_ENVIRONMENT,"github-hosted");assert.equal(process.env.GITHUB_ACTIONS,"true");
+assert.ok(process.env.DUYA_TEST_OWNER_SIGNED_PIN);assert.ok(process.env.DUYA_TEST_SCOPED_CONSUMER);
+const consumer=process.env.DUYA_TEST_SCOPED_CONSUMER;
+const root=await mkdtemp(path.join(process.env.LOCALAPPDATA,"duya-scoped-workbench-"));
+let app,window,failure,requests=0;
+let providerError;
+const server=createServer((req,res)=>{
+  let body="";req.setEncoding("utf8");req.on("data",chunk=>{body+=chunk;});
+  req.on("end",()=>{
+    try{
+      assert.equal(req.method,"POST");assert.equal(req.url,"/v1/chat/completions");
+      assert.equal(req.headers.authorization,"Bearer fixture-token");
+      const input=JSON.parse(body);assert.equal(input.model,"fixture-model");assert.equal(input.stream,true);
+      requests++;
+      const frames=`data: ${JSON.stringify({choices:[{index:0,delta:{content:"verified scoped model receipt"},finish_reason:null}]})}\n\ndata: ${JSON.stringify({choices:[{index:0,delta:{},finish_reason:"stop"}],usage:{prompt_tokens:3,completion_tokens:1}})}\n\ndata: [DONE]\n\n`;
+      res.writeHead(200,{"Content-Type":"text/event-stream","Content-Length":Buffer.byteLength(frames),Connection:"close"});res.end(frames);
+    }catch(err){providerError=err;res.writeHead(500);res.end();}
+  });
+});
+await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+const endpoint=`http://127.0.0.1:${server.address().port}/v1`;
+async function open(){
+  const env={...process.env};delete env.DUYA_KERNEL_BIN;delete env.DUYA_KERNEL_WS_URL;
+  app=await _electron.launch({executablePath:path.resolve(process.argv[2]),args:[`--user-data-dir=${path.join(root,"profile")}`,"--lang=en-US"],env,timeout:30000});
+  window=await app.firstWindow();
+  await expect(window.locator("[data-duya-shell]")).toHaveAttribute("data-active-plugin","windows-scoped-harness",{timeout:30000});
+  await expect(window.getByTestId("win-install")).toBeEnabled({timeout:45000});
+}
+async function close(){
+  await finishReleaseSmoke({app,removeProfile:async()=>{}});app=undefined;window=undefined;
+}
+async function setDialog(folder,response){
+  // Simulate OS dialog user actions in the actual packaged Main. The UI
+  // cannot supply an artifact path or grant; the real native review is used.
+  await app.evaluate(({dialog},{folder,response})=>{
+    globalThis.__duyaScopedDialogHistory??=[];
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});
+    dialog.showMessageBox=async(_owner,options)=>{
+      globalThis.__duyaScopedDialogHistory.push({title:options.title,message:options.message,detail:options.detail});
+      return {response,checkboxChecked:false};
+    };
+  },{folder,response});
+}
+async function install(example,consent=true){
+  await setDialog(path.join(consumer,`artifact-${example}`),consent?1:0);
+  await window.getByTestId("win-install").click();
+  await expect(window.getByTestId("win-install")).toBeEnabled({timeout:65000});
+  if(consent)await expect(window.getByTestId(`win-artifact-example.scoped-${example}`)).toContainText("Enabled");
+  else await expect(window.getByTestId(`win-artifact-example.scoped-${example}`)).toHaveCount(0);
+  const history=await app.evaluate(()=>globalThis.__duyaScopedDialogHistory);
+  assert(history.at(-1).detail.includes("Digest: sha256-"));
+  assert(history.at(-1).detail.includes("LPAC + registryRead"));
+}
+async function send(text,result){
+  await expect(window.getByTestId("win-message")).toBeEnabled({timeout:65000});
+  await window.getByTestId("win-message").fill(text);await window.getByTestId("win-send").click();
+  await expect(window.getByTestId("win-journal")).toContainText(result,{timeout:70000});
+}
+try{
+  await open();
+  await install("echo",false);await install("echo",true);
+  await window.getByTestId("win-create").click();
+  await send("first independent turn","echo 1: first independent turn");
+  await expect(window.getByTestId("win-actor-status")).toContainText("PARKED",{timeout:30000});
+  await expect(window.getByTestId("win-actor-status")).toContainText("checkpoint 1");
+  await close();await open();
+  await expect(window.getByTestId("win-artifact-example.scoped-echo")).toContainText("Enabled");
+  await window.getByTestId("win-session").filter({hasText:"scoped-echo"}).click();
+  await expect(window.getByTestId("win-journal")).toContainText("echo 1: first independent turn");
+  await expect(window.getByTestId("win-resume")).toBeEnabled();await window.getByTestId("win-resume").click();
+  await send("second independent turn","echo 2: second independent turn");
+  await expect(window.getByTestId("win-actor-status")).toContainText("PARKED",{timeout:30000});
+  await expect(window.getByTestId("win-actor-status")).toContainText("checkpoint 2");
+  // Configure the exact direct profile through the real packaged UI. Test
+  // token goes to the native private owner store, never the restricted actor.
+  await setDialog(path.join(consumer,"artifact-model"),1);
+  await window.getByRole("button",{name:"Configure model",exact:true}).click();
+  await window.getByLabel("Base URL").fill(endpoint);
+  await window.getByLabel("Model ID").fill("fixture-model");
+  await window.getByLabel("API key").fill("fixture-token");
+  await window.getByRole("button",{name:"Save model",exact:true}).click();
+  await expect(window.getByText("fixture-model",{exact:true})).toBeVisible({timeout:65000});
+  assert.equal(requests,0,"configuring a profile may not make a provider request");
+  await install("model",true);
+  await window.getByTestId("win-artifact-example.scoped-model").click();
+  await window.getByLabel("Session model").selectOption("/models/default");
+  await setDialog(path.join(consumer,"artifact-model"),0);
+  await window.getByTestId("win-create").click();
+  await expect(window.getByTestId("win-create")).toBeEnabled({timeout:65000});
+  await expect(window.getByTestId("win-session").filter({hasText:"scoped-model"})).toHaveCount(0);
+  await setDialog(path.join(consumer,"artifact-model"),1);
+  await window.getByTestId("win-create").click();
+  await send("fixture model request","verified scoped model receipt");
+  await expect(window.getByTestId("win-actor-status")).toContainText("PARKED",{timeout:30000});
+  if(providerError)throw providerError;assert.equal(requests,1);
+  const history=await app.evaluate(()=>globalThis.__duyaScopedDialogHistory);
+  assert(history.some(item=>item.title==="Allow model access?"&&item.message.includes("fixture-model")));
+  // Disable exact receipt and retain old history across a second restart.
+  await setDialog(path.join(consumer,"artifact-echo"),1);
+  const echoCard=window.getByTestId("win-artifact-example.scoped-echo").locator("..");
+  await echoCard.getByRole("button",{name:"Disable",exact:true}).click();
+  await expect(window.getByTestId("win-artifact-example.scoped-echo")).toContainText("Disabled",{timeout:30000});
+  await close();await open();
+  await expect(window.getByTestId("win-artifact-example.scoped-echo")).toContainText("Disabled");
+  await window.getByTestId("win-session").filter({hasText:"scoped-echo"}).click();
+  await expect(window.getByTestId("win-journal")).toContainText("echo 2: second independent turn");
+  await window.getByTestId("win-artifact-example.scoped-echo").click();
+  await expect(window.getByTestId("win-create")).toBeDisabled();
+  assert.equal(requests,1,"reopen may not replay completed model effects");
+  console.log("PASS: actual installed scoped UI, native review cancel/approval, independent candidate SDK consumer, LPAC parked checkpoint/restart/resume, controlled direct model separate approval, disable and persisted history.");
+}catch(error){failure=error;}
+try{await finishReleaseSmoke({app,removeProfile:()=>rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:100})});}
+catch(error){if(failure)failure=new AggregateError([failure,error]);else failure=error;}
+server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+if(failure)throw failure;

@@ -34,6 +34,7 @@ tracing-subscriber.workspace = true
 kernel-local-ipc = { path = "../kernel-local-ipc" }
 
 sha2.workspace = true
+url.workspace = true
 
 [features]
 linux-app-admission = ["kernel-host/linux-app-admission", "kernel-storage-sqlite/linux-app-admission"]

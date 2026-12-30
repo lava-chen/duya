@@ -979,7 +979,7 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
                 health.sandbox_mode=Some("enforce".into());health.sandbox_backend=Some("lpac-registryRead".into());
                 send_ok(&out_tx,id,serde_json::to_value(health).unwrap());continue;
             }
-            if matches!(op.as_str(),"windows.harness.inspect"|"windows.harness.install"|"windows.harness.cancel"|"windows.harness.list"|"windows.harness.disable"|"windows.session.create"|"windows.session.resume"|"actors.list"){
+            if matches!(op.as_str(),"windows.harness.inspect"|"windows.harness.install"|"windows.harness.cancel"|"windows.harness.list"|"windows.harness.disable"|"windows.session.create"|"windows.session.resume"|"windows.models.list"|"windows.models.configure"|"actors.list"){
                 match control.call(&op,payload).await{Ok(result)=>send_ok(&out_tx,id,result),Err(error)=>send_err(&out_tx,id,error)}
                 continue;
             }
@@ -1076,7 +1076,7 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
                     matches!(op.as_str(), "cancel_call" | "resources.list")
                 }
             });
-            if !matches!(op.as_str(), "hello" | "heartbeat" | "bootstrap" | "receive" | "commit")
+            if !matches!(op.as_str(), "hello" | "heartbeat" | "bootstrap" | "receive" | "commit" | "park")
                 && !admitted_model_op
             {
                 send_err(&out_tx, id, KernelError::new(

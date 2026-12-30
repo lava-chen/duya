@@ -1,8 +1,27 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { ipc, type DuyaHostApi } from "../shared/ipc-contract";
 declare const __DUYA_INSTALLED_LPAC_FIXTURE__: boolean;
+declare const __DUYA_WINDOWS_SCOPED_OWNER__: boolean;
 
 const api: DuyaHostApi = {
+  ...((typeof __DUYA_WINDOWS_SCOPED_OWNER__!=="undefined"&&__DUYA_WINDOWS_SCOPED_OWNER__)||(typeof __DUYA_INSTALLED_LPAC_FIXTURE__!=="undefined"&&__DUYA_INSTALLED_LPAC_FIXTURE__)?{
+    windowsScopedHarness:{
+      snapshot:()=>ipcRenderer.invoke(ipc.windowsScopedCall,"snapshot"),
+      install:()=>ipcRenderer.invoke(ipc.windowsScopedCall,"install"),
+      disable:(id:string)=>ipcRenderer.invoke(ipc.windowsScopedCall,"disable",id),
+      configureModel:(input:Parameters<NonNullable<DuyaHostApi["windowsScopedHarness"]>["configureModel"]>[0])=>ipcRenderer.invoke(ipc.windowsScopedCall,"configureModel",input),
+      create:(id:string,resource:string|null)=>ipcRenderer.invoke(ipc.windowsScopedCall,"create",id,resource),
+      resume:(actorId:string)=>ipcRenderer.invoke(ipc.windowsScopedCall,"resume",actorId),
+      send:(actorId:string,text:string)=>ipcRenderer.invoke(ipc.windowsScopedCall,"send",actorId,text),
+      watch:(actorId:string)=>ipcRenderer.invoke(ipc.windowsScopedCall,"watch",actorId),
+      onJournal:(callback:Parameters<NonNullable<DuyaHostApi["windowsScopedHarness"]>["onJournal"]>[0])=>{
+        const listener=(_event:unknown,actorId:unknown,event:unknown)=>{
+          if(typeof actorId==="string"&&event&&typeof event==="object"&&"actor_id" in event&&event.actor_id===actorId)callback(actorId,event as Parameters<typeof callback>[1]);
+        };
+        ipcRenderer.on(ipc.windowsScopedJournal,listener);return()=>{ipcRenderer.removeListener(ipc.windowsScopedJournal,listener);};
+      },
+    },
+  }:{}),
   kernel: {
     ...(typeof __DUYA_INSTALLED_LPAC_FIXTURE__ !== "undefined" && __DUYA_INSTALLED_LPAC_FIXTURE__ ? {installedLpacFixture: () => ipcRenderer.invoke("kernel:installedLpacFixture")} : {}),
     getEndpoint: () => ipcRenderer.invoke(ipc.endpoint),

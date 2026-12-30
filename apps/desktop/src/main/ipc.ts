@@ -13,6 +13,8 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connectOwnedStdioPreflight } from "@duya-ai/client-sdk";
 declare const __DUYA_INSTALLED_LPAC_FIXTURE__: boolean;
+declare const __DUYA_WINDOWS_SCOPED_OWNER__: boolean;
+import {createWindowsScopedHarness} from "./windows-scoped-harness";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type KernelEndpoint, type Theme } from "../shared/ipc-contract";
 import { installedAppIpc, type OpenOwnedApp } from "./installed-app-ipc";
@@ -52,6 +54,15 @@ export function registerHostIpc(
       return run(...args);
     });
   };
+  const fixtureScope=typeof __DUYA_INSTALLED_LPAC_FIXTURE__!=="undefined"&&__DUYA_INSTALLED_LPAC_FIXTURE__&&
+    process.env.RUNNER_ENVIRONMENT==="github-hosted"&&process.env.GITHUB_ACTIONS==="true"&&/^[0-9a-f]{64}$/.test(process.env.DUYA_TEST_OWNER_SIGNED_PIN??"");
+  const productScope=typeof __DUYA_WINDOWS_SCOPED_OWNER__!=="undefined"&&__DUYA_WINDOWS_SCOPED_OWNER__;
+  const scoped=process.platform==="win32"&&app.isPackaged&&!process.env.DUYA_KERNEL_BIN&&!process.env.DUYA_KERNEL_WS_URL&&
+    (fixtureScope||productScope)&&process.env.LOCALAPPDATA?createWindowsScopedHarness({current,resources:process.resourcesPath,
+      state:fixtureScope?join(dirname(app.getPath("userData")),"windows-scoped-state"):join(process.env.LOCALAPPDATA,"Duya-Scoped-Kernel"),fixture:fixtureScope,
+      emit:(actorId,event)=>{const win=current();if(win&&!win.isDestroyed())win.webContents.send(ipc.windowsScopedJournal,actorId,event);}
+    }):undefined;
+  if(scoped)kernel.registerScopedWindowsStop(scoped.close);
   // Same strict window/frame/origin check as the existing host API.
   // No renderer-side open/start method exists; Main must first bind its
   // verified native process generation. The current product gate never
@@ -64,12 +75,13 @@ export function registerHostIpc(
         throw new Error("Native owner IPC is limited to the Duya main frame");
       }
       if (nativeOwnerFrame !== frame) {
-        if (nativeOwnerFrame) kernel.windowsOwner.ownerChanged(nativeOwnerFrame);
+        if (nativeOwnerFrame) {kernel.windowsOwner.ownerChanged(nativeOwnerFrame);scoped?.ownerChanged(nativeOwnerFrame);}
         nativeOwnerFrame = frame;
         const watched = event.sender;
         const revoke = () => {
           if (nativeOwnerFrame === frame) {
             kernel.windowsOwner.ownerChanged(frame);
+            scoped?.ownerChanged(frame);
             nativeOwnerFrame = undefined;
           }
           watched.removeListener("did-start-navigation", navigation);
@@ -86,6 +98,7 @@ export function registerHostIpc(
   };
   nativeOwnerHandle(ipc.ownerExchange, (owner, session, frame) => kernel.windowsOwner.exchange(owner, session, frame));
   nativeOwnerHandle(ipc.ownerClose, (owner, session) => kernel.windowsOwner.close(owner, session));
+  if(scoped)nativeOwnerHandle(ipc.windowsScopedCall,(owner,action,...args)=>scoped.invoke(owner,action,args));
   // Compiled out of all normal Main bundles. The native daemon also needs
   // the separate default-off runtime fixture feature. Never a public launch
   // command, user path, model choice or unsupported capability grant.
@@ -426,6 +439,7 @@ export function registerHostIpc(
     installedAppControl: kernel.verifiedAppLauncher && app.isPackaged && process.platform === "linux" &&
       process.env.DUYA_INTERNAL_LINUX_APP_CONTROL === "1" ? true as const : undefined,
     localHarnessDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_HARNESSES === "1" && !process.env.DUYA_KERNEL_WS_URL,
+    windowsScopedHarnessSupport: scoped?true as const:undefined,
     localHarnessSupport: !process.env.DUYA_KERNEL_WS_URL,
     localMarketplace: !process.env.DUYA_KERNEL_WS_URL }));
   handle(ipc.menuAction, (action) => {

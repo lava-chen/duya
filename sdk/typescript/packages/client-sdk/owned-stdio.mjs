@@ -140,7 +140,8 @@ class OwnedStdioTransport {
         this.pendingBytes + bytes.length > MAX_IN_FLIGHT_BYTES) {
       throw new Error("Owner transport admission limit");
     }
-    const timer = setTimeout(() => this.fail(), CALL_DEADLINE_MS);
+    const scopedPreparation=["windows.harness.inspect","windows.harness.install","windows.session.create","windows.session.resume"].includes(frame.op);
+    const timer = setTimeout(() => this.fail(), scopedPreparation?65_000:CALL_DEADLINE_MS);
     this.seen.add(frame.id);
     this.pending.set(frame.id, { bytes: bytes.length, timer, watch, unwatch });
     this.pendingBytes += bytes.length;

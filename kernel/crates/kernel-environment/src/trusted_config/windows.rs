@@ -251,6 +251,27 @@ pub struct WindowsStateLease<'a> {
 }
 
 impl WindowsStateLease<'_> {
+    /// Provision exactly one fresh direct-model inventory and route file
+    /// within the held state root. Caller validates protocol/endpoint/profile
+    /// first. Publish routes last: any interrupted partial inventory cannot
+    /// activate a model, and no existing secret or route is overwritten.
+    pub fn create_direct_model_config(&self,profiles:&[u8],routes:&[u8])->io::Result<()> {
+        if profiles.is_empty()||profiles.len()>1024*1024||routes.is_empty()||routes.len()>128*1024{return Err(denied("invalid direct model configuration size"));}
+        for name in ["models.json","model-services.toml"] {
+            match open_regular_at(&self.root.path.join(name)){
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>{},_=>return Err(denied("existing or partial direct model configuration; no overwrite")),
+            }
+        }
+        use std::io::Write;
+        for (name,bytes) in [("models.json",profiles),("model-services.toml",routes)]{
+            let path=self.root.path.join(name);
+            let mut file=create_state_lock(&path)?;
+            check_state_file(&file,&path)?;
+            file.write_all(bytes)?;file.sync_all()?;
+        }
+        Ok(())
+    }
+
     /// The configured model route file is a fixed child of the retained root.
     /// Hold its verified private handle while reading, and never resolve a
     /// path or executable from an untrusted route request.

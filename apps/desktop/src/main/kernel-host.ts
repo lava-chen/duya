@@ -123,6 +123,7 @@ export function createKernelHost(executable: string, appKernelProof?: AppKernelP
   let pending: Promise<KernelEndpoint> | undefined;
   let discovery: Promise<KernelEndpoint> | undefined;
   let stopTask: Promise<void> | undefined;
+  let scopedWindowsStop:(()=>Promise<void>)|undefined;
 
   function external(): KernelEndpoint | undefined {
     const url = process.env.DUYA_KERNEL_WS_URL, token = process.env.DUYA_KERNEL_WS_TOKEN;
@@ -220,12 +221,13 @@ export function createKernelHost(executable: string, appKernelProof?: AppKernelP
 
   function stop(): Promise<void> {
     windowsOwner.revoke();
+    const scopedStop=scopedWindowsStop?.();
     ownedAppProbe = undefined;
     appControl?.close();
     appControl = undefined;
-    if (stopTask) return stopTask;
+    if (stopTask) return scopedStop?Promise.all([scopedStop,stopTask]).then(()=>{}):stopTask;
     const running = child;
-    if (!running) return Promise.resolve();
+    if (!running) return scopedStop??Promise.resolve();
     stopTask = new Promise<void>(resolve => {
       const trace = process.env.DUYA_TEST_TRACE_SHUTDOWN === "1";
       const snapshot = (phase: string) => {
@@ -246,7 +248,7 @@ export function createKernelHost(executable: string, appKernelProof?: AppKernelP
       if (process.platform === "win32") running.kill();
       else running.kill("SIGINT");
     });
-    return stopTask;
+    return scopedStop?Promise.all([scopedStop,stopTask]).then(()=>{}):stopTask;
   }
 
   async function getEndpoint() {
@@ -289,6 +291,7 @@ export function createKernelHost(executable: string, appKernelProof?: AppKernelP
   return {
     getEndpoint,
     windowsOwner,
+    registerScopedWindowsStop(stop:()=>Promise<void>){scopedWindowsStop=stop;},
     verifiedAppLauncher: enablePrivate ? ownedLinuxAppLauncher(getOwnedAppChannel) : undefined,
     localAppKernelEpoch() { return getOwnedAppChannel()?.getEpoch(); },
     async sendOwnedAppActor(actorId: string, command: string, data: JsonValue) {

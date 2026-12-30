@@ -84,9 +84,39 @@ struct ScopedOwner{
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ArtifactId{id:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct NewSession{id:String,integrity:String,model_resource:Option<String>,request_id:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ResumeSession{actor_id:String,integrity:String,model_resource:Option<String>}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ConfigureModel{protocol:String,base_url:String,model:String,api_key:Option<String>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ListSessions{limit:Option<u32>,before_created_at_ms:Option<i64>,before_actor_id:Option<String>,status:Option<ActorStatus>}
 
 impl ScopedOwner{
+    fn list_models(&self)->Result<JsonValue,KernelError>{
+        let lease=self.lease.borrow().map_err(|_|fail("Windows state lease unavailable"))?;
+        let routes=ModelServiceRoutes::load_verified_windows(&lease).map_err(|_|fail("Windows direct model routes invalid"))?;
+        let mut models=Vec::new();
+        for service in routes.status(){
+            for (id,_) in service.profiles{
+                let resource=format!("/models/{id}");
+                if let Ok(snapshot)=routes.verified_windows_direct_snapshot(&lease,&resource){
+                    models.push(serde_json::json!({"resource":snapshot.resource(),"model":snapshot.model_name(),"protocol":snapshot.protocol_name()}));
+                }
+            }
+        }
+        Ok(serde_json::json!({"models":models}))
+    }
+    fn configure_model(&self,request:ConfigureModel)->Result<JsonValue,KernelError>{
+        if !matches!(request.protocol.as_str(),"openai"|"anthropic")||!bounded(&request.model,240)||!bounded(&request.base_url,2048)||request.base_url.chars().any(char::is_whitespace)||
+            request.api_key.as_ref().is_some_and(|key|!bounded(key,8192)){return Err(fail("invalid Windows direct model configuration"));}
+        let url=url::Url::parse(&request.base_url).map_err(|_|fail("invalid direct model URL"))?;
+        let loopback=match url.host(){Some(url::Host::Domain(host))=>host.eq_ignore_ascii_case("localhost"),Some(url::Host::Ipv4(ip))=>ip==std::net::Ipv4Addr::LOCALHOST,Some(url::Host::Ipv6(ip))=>ip==std::net::Ipv6Addr::LOCALHOST,None=>false};
+        if !(url.scheme()=="https"||(url.scheme()=="http"&&loopback))||url.host().is_none()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some(){return Err(fail("direct model needs HTTPS or local loopback HTTP, with no URL credentials/query/fragment"));}
+        let mut profile=serde_json::json!({"id":"default","protocol":request.protocol,"upstreamModel":request.model,"baseUrl":request.base_url});
+        if let Some(key)=request.api_key{profile["apiKey"]=serde_json::json!(key);}
+        let profiles=serde_json::to_vec(&serde_json::json!({"profiles":[profile]})).map_err(|_|fail("invalid direct profile"))?;
+        let endpoint=serde_json::to_string(&request.base_url).map_err(|_|fail("invalid direct model endpoint"))?;
+        let routes=format!("[providers.default]\ntype = \"openai-compatible\"\nprofiles = [\"default\"]\nmode = \"external\"\nendpoint = {endpoint}\nhealth_path = \"/v1/models\"\non_exit = \"stop\"\nstartup_timeout_ms = 15000\nload_timeout_ms = 60000\nmax_concurrency = 1\n");
+        let lease=self.lease.borrow().map_err(|_|fail("Windows state lease unavailable"))?;
+        lease.create_direct_model_config(&profiles,routes.as_bytes()).map_err(|_|fail("Windows direct model already configured or incomplete; no overwrite"))?;
+        self.list_models()
+    }
     fn record(&self,id:&str)->Option<duya_protocol::ActorRecord>{
         let actor=self.host.storage.get_actor(id).ok().flatten()?;
         (actor.parent_actor_id.is_none()&&actor.metadata.get("windows_scope_version").and_then(|v|v.as_u64())==Some(1)&&
@@ -130,8 +160,8 @@ impl ScopedOwner{
         let id=format!("win_{}",kernel_core::sha256_hex(request.request_id.as_bytes()));
         if self.host.storage.get_actor(&id)?.is_some(){return Err(fail("Windows session request already exists; refresh sessions, do not replay"));}
         let approved=self.load_approval(&request.id,&request.integrity)?;
-        let stage=self.prepare(&approved)?;
         let grants=self.prepare_model(approved.preview(),request.model_resource.as_deref()).await?;
+        let stage=self.prepare(&approved)?;
         let p=approved.preview();
         let actor=self.host.storage.create_actor(CreateActorParams{actor_id:id.clone(),parent_actor_id:None,root_correlation_id:format!("win_{}",ulid::Ulid::new()),
             harness_spec:HarnessSpec::Template{name:p.harness_name.clone()},mounts:vec![],environment:None,grants,
@@ -151,8 +181,8 @@ impl ScopedOwner{
         // do not restart an Active/Starting unknown-effect generation here.
         if !matches!(actor.status,ActorStatus::Created|ActorStatus::Parked){return Err(fail("Windows session is not safely resumable; inspect recovery status"));}
         let approved=self.load_approval(id,&request.integrity)?;
-        let stage=self.prepare(&approved)?;
         self.prepare_model(approved.preview(),request.model_resource.as_deref()).await?;
+        let stage=self.prepare(&approved)?;
         self.host.admit_windows_scoped_actor(&request.actor_id,request.model_resource,approved,stage,self.broker.clone()).await?;
         self.admitted.lock().map_err(|_|fail("Windows scoped admission state poisoned"))?.insert(request.actor_id.clone());
         Ok(serde_json::json!({"actor_id":actor.actor_id,"status":actor.status,"cp_seq":actor.latest_cp_seq}))
@@ -200,6 +230,8 @@ impl WindowsScopedOwnerControl for ScopedOwner{
                     if !self.host.await_windows_scoped_exit(&actors,Duration::from_secs(8)).await{return Err(fail("Windows Harness disabled; process exit not confirmed"));}
                     Ok(serde_json::json!({"disabled":true,"processes_stopped":true}))
                 },
+                "windows.models.list"=>{if payload!=serde_json::json!({}){return Err(fail("invalid model list request"));}self.list_models()},
+                "windows.models.configure"=>self.configure_model(parse(payload)?),
                 "windows.session.create"=>self.create(parse(payload)?).await,
                 "windows.session.resume"=>self.resume(parse(payload)?).await,
                 "actors.list"=>{

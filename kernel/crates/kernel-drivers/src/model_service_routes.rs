@@ -141,6 +141,8 @@ pub struct WindowsDirectModelSnapshot {
 impl WindowsDirectModelSnapshot {
     pub fn resource(&self) -> &str { &self.resource }
     pub fn endpoint(&self) -> &str { &self.endpoint }
+    pub fn model_name(&self) -> &str { &self.model }
+    pub fn protocol_name(&self) -> &str { &self.protocol }
 
     pub fn configure_call(&self, id: &str) -> Result<duya_protocol::WireFrame, String> {
         if !valid_name(id) { return Err("invalid native profile configure call id".into()); }

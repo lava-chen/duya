@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"example.scoped-model","version":"1.0.0","name":"Scoped Model","agent":{"name":"Scoped Model","harnessName":"scoped-model","version":"1.0.0","trustTier":"in-process-trusted","entrypoint":{"program":"node","args":["./model.mjs"]},"protocol":{"id":"example.model/v1"},"requires":{"models":["default"]}}}
