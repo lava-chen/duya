@@ -33,6 +33,17 @@ jobs:
         with:
           workspaces: kernel -> target
           key: state-root-${{ matrix.triple }}
+      - name: Describe actual runner profile ancestor policy
+        shell: pwsh
+        run: |
+          $path = Get-Item -LiteralPath $env:LOCALAPPDATA
+          while ($path) {
+            Write-Host $path.FullName
+            $acl = Get-Acl -LiteralPath $path.FullName
+            $acl | Select-Object Owner | Format-List
+            $acl.Access | Select-Object IdentityReference, FileSystemRights, AccessControlType, InheritanceFlags, PropagationFlags | Format-Table -Wrap -AutoSize
+            $path = $path.Parent
+          }
       - name: Check real Windows state-root handles and adversarial fixtures
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::tests
       - name: Check instance lease exclusion and released lease

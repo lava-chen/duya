@@ -208,7 +208,8 @@ fn open_directory(path: &Path, policy: AclPolicy) -> io::Result<File> {
     {
         return Err(denied("state-root component must be an ordinary directory"));
     }
-    check_descriptor(&file, policy)?;
+    check_descriptor(&file, policy)
+        .map_err(|e| io::Error::new(e.kind(), format!("state-root directory {:?}: {e}", path)))?;
     Ok(file)
 }
 
