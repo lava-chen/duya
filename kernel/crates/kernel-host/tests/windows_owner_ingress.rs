@@ -90,7 +90,7 @@ async fn native_owner_uses_real_host_protocol_without_actor_impersonation() {
             .unwrap();
         stream.read_line(&mut reply).await.unwrap();
         assert!(matches!(serde_json::from_str::<WireFrame>(&reply).unwrap(),
-            WireFrame::Reply { id, ok: true, result: Some(_), .. } if id == "health"));
+            WireFrame::Reply { id, ok: true, result: Some(result), .. } if id == "health" && result["capabilities"] == json!([])));
         reply.clear();
         stream
             .get_mut()
@@ -99,7 +99,7 @@ async fn native_owner_uses_real_host_protocol_without_actor_impersonation() {
             .unwrap();
         stream.read_line(&mut reply).await.unwrap();
         assert!(matches!(serde_json::from_str::<WireFrame>(&reply).unwrap(),
-            WireFrame::Reply { id, ok: false, .. } if id == "actor-hello"));
+            WireFrame::Reply { id, ok: false, error: Some(error), .. } if id == "actor-hello" && error.code == KernelErrorCode::CapabilityDenied));
         drop(stream);
         finished.await.unwrap();
     })

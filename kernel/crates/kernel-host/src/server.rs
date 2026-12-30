@@ -718,6 +718,32 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
             continue;
         };
 
+        // First Windows admission stage verifies transport against the real
+        // host, not the full actor, provider or execution policy. Keep the
+        // endpoint health-only until those gates have independent evidence.
+        #[cfg(windows)]
+        if matches!(ingress, LocalIngress::VerifiedWindowsOwner) {
+            if op == "kernel.health" {
+                let mut health = host.handle_health().await;
+                // Never advertise capability that this currently gated
+                // transport cannot invoke, even to the trusted owner.
+                health.capabilities.clear();
+                health.sandbox_mode = None;
+                health.sandbox_backend = None;
+                send_ok(&out_tx, id, serde_json::to_value(health).unwrap());
+            } else {
+                send_err(
+                    &out_tx,
+                    id,
+                    KernelError::new(
+                        KernelErrorCode::CapabilityDenied,
+                        "Windows owner transport is limited to host health during activation",
+                    ),
+                );
+            }
+            continue;
+        }
+
         if inference_owner {
             send_err(
                 &out_tx,
