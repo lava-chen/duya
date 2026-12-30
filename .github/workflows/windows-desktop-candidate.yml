@@ -52,6 +52,8 @@ jobs:
           cargo test --manifest-path kernel/Cargo.toml --locked --target "$QA_TRIPLE" -p kernel-local-ipc
           cargo test --manifest-path kernel/Cargo.toml --locked --target "$QA_TRIPLE" -p kerneld --test windows_daemon_preflight
           cargo build --manifest-path kernel/Cargo.toml --locked --release --target "$QA_TRIPLE" -p kerneld --bin duya-kerneld -p kernel-local-ipc --bin duya-model-provider-bridge
+      - name: Run Windows payload unit checks
+        run: node --test scripts/windows-pe.test.mjs scripts/windows-provider-package.test.mjs apps/desktop/scripts/windows-provider-runtime.test.mjs
       - name: Build Desktop
         run: |
           set -euo pipefail

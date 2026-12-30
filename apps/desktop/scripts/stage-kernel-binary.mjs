@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { stageCandidateKernel, candidatePins } from '../../../scripts/native-kernel-candidate.mjs';
-import { nativeKernelFilename } from '../../../scripts/native-kernel-target.mjs';
+import { nativeKernelFilename, requireNativeKernelTarget } from '../../../scripts/native-kernel-target.mjs';
 import { repoRoot } from '../../../scripts/workspaces.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -162,11 +162,13 @@ export function stageKernelBinary({
   source,
   outDir = DEFAULT_OUT_DIR,
   platform = process.platform,
+  arch = process.arch,
   repoRoot = DEFAULT_REPO_ROOT,
 } = {}) {
   const normalized = normalizePlatform(platform);
   const binName = kernelBinaryName(normalized);
   const resolvedSource = resolveKernelBinarySource({ source, platform: normalized, repoRoot });
+  if (normalized === "win32") requireNativeKernelTarget(resolvedSource, normalized, normalizeArch(arch));
   const resolvedOutDir = path.resolve(outDir);
   const destination = path.join(resolvedOutDir, binName);
 
