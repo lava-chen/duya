@@ -38,7 +38,9 @@ function fixture(t, architecture = "arm64") {
   }
   fs.writeFileSync(nodeLicense, "fixture license");
   fs.writeFileSync(worker, "fixture worker");
+  console.error("fixture: stamp native build", architecture);
   const build = stampWindowsNativeBuild(directory, { architecture, commit: COMMIT });
+  console.error("fixture: native receipt written");
   const outDir = path.join(directory, "stage");
   const options = { source, arch: architecture, outDir, worker, node, nodeLicense, commit: COMMIT };
   return { directory, build, source, bridge, outDir, options, architecture };
@@ -53,9 +55,11 @@ function makeRuntimeManifest(f) {
     fs.copyFileSync(source, destination);
     return [role, destination];
   }));
+  console.error("fixture: write staged manifest");
   writeWindowsProviderRuntimeManifest(path.join(f.outDir, WINDOWS_RUNTIME_MANIFEST), {
     architecture: f.architecture, commit: COMMIT, nativeManifest: f.build, files: staged,
   });
+  console.error("fixture: staged manifest written");
   return staged;
 }
 
@@ -66,7 +70,11 @@ for (const architecture of ["x64", "arm64"]) {
     assert.equal(path.basename(staged.bridge), WINDOWS_BRIDGE);
     assert.equal(path.basename(staged.nodeLicense), "NODE-LICENSE");
     const packagedDir = path.join(f.directory, "installed");
-    fs.cpSync(f.outDir, packagedDir, { recursive: true });
+    fs.mkdirSync(packagedDir);
+    // Copy the exact manifest and files explicitly, as installer staging does.
+    for (const name of [WINDOWS_RUNTIME_MANIFEST, ...Object.values(staged).map(file => path.basename(file))]) {
+      fs.copyFileSync(path.join(f.outDir, name), path.join(packagedDir, name));
+    }
     const packaged = Object.fromEntries(Object.entries(staged).map(([role, file]) => [role, path.join(packagedDir, path.basename(file))]));
     const verify = () => verifyWindowsProviderRuntimeParity({
       architecture, stagedFiles: staged, packagedFiles: packaged,
