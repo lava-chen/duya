@@ -1,4 +1,4 @@
-param([ValidateSet("Ordinary","LpacDiagnosis","RegistryRead")][string]$Mode="LpacDiagnosis")
+param([ValidateSet("Ordinary","LpacDiagnosis","RegistryRead")][string]$Mode="LpacDiagnosis",[switch]$RequireNoConsole)
 $ErrorActionPreference = 'Stop'
 Add-Type -Path "$PSScriptRoot/AppContainerBoundaryFixture.cs"
 $root = Join-Path $env:LOCALAPPDATA ("duya-boundary-test-"+[guid]::NewGuid().ToString('N'))
@@ -12,6 +12,7 @@ $registryCreated=$false
 $registryCapability = if($Mode -eq "RegistryRead"){[AppContainerBoundaryFixture]::RegistryReadCapability()}else{""}
 $listener = $null
 Write-Output "Trusted fixture host has console: $([AppContainerBoundaryFixture]::HasConsole())"
+if($RequireNoConsole -and [AppContainerBoundaryFixture]::HasConsole()){throw "trusted GUI-parent simulation unexpectedly has a console"}
 try {
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
   $node = Join-Path $stage "node.exe"
@@ -87,6 +88,7 @@ exit /b %errorlevel%
         $image = switch($variant){"native-static"{$static};"native-dynamic"{$dynamic};"registry-probe"{$regprobe};default{$node}}
         $key = "lpac=$lpac console=0x$($console.ToString('x')) variant=$variant"
         try {
+          if($RequireNoConsole -and [AppContainerBoundaryFixture]::HasConsole()){throw "trusted GUI-parent simulation acquired a console"}
           $exit = [AppContainerBoundaryFixture]::Run($sid,$image,$probe,$secret,$aap,$port,$stage,$lpac,$variant,[uint32]$console,$registryCapability,$registryKey)
           $matrix[$key] = $exit
           Write-Output "$key exit=$exit (0x$($exit.ToString('x8')))"

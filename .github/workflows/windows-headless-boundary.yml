@@ -1,0 +1,36 @@
+name: Windows trusted no-console boundary diagnostics
+on:
+  push:
+    branches: [fix/windows-trusted-root]
+    paths:
+      - 'kernel/tests/windows/check-no-console-parent.ps1'
+      - '.github/workflows/windows-headless-boundary.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trusted-no-console:
+    name: Windows ${{ matrix.arch }} ${{ matrix.profile }} no-console parent
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, profile: Ordinary}
+          - {runner: windows-11-arm, arch: arm64, profile: Ordinary}
+          - {runner: windows-2025, arch: x64, profile: RegistryRead}
+          - {runner: windows-11-arm, arch: arm64, profile: RegistryRead}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+      - name: Run isolated child from native no-console trusted parent
+        shell: pwsh
+        run: |
+          node -e 'if (process.arch !== "${{ matrix.arch }}") process.exit(1)'
+          ./kernel/tests/windows/check-no-console-parent.ps1 -Mode "${{ matrix.profile }}"

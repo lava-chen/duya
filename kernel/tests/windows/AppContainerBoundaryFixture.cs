@@ -283,7 +283,11 @@ public static class AppContainerBoundaryFixture {
             }
             safeEnv.Append('\0');
             env=Marshal.StringToHGlobalUni(safeEnv.ToString());
-            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx)),flags=0x100,stdin=childRead,stdout=childWrite,stderr=childError}, attributes=attrs };
+            // Preserve original process creation flags. From a trusted
+            // GUI-like parent without any console, hide any automatically
+            // assigned child console rather than adding CREATE_NO_WINDOW
+            // or attaching to an unrelated parent.
+            StartupEx startup=new StartupEx { start=new Startup {cb=(uint)Marshal.SizeOf(typeof(StartupEx)),flags=HasConsole()?0x100U:0x101U,show=0,stdin=childRead,stdout=childWrite,stderr=childError}, attributes=attrs };
             // The host already selected the exact staged file; Node's default
             // main-module realpath walks C:\ metadata, which the container
             // correctly cannot enumerate. Do not grant drive-root ACLs.
