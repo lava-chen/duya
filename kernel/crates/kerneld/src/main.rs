@@ -6,6 +6,8 @@
 mod environment_worker;
 #[cfg(windows)]
 mod windows_owner_stdio;
+#[cfg(windows)]
+mod windows_installed_package;
 #[cfg(all(windows, test))]
 mod instance_lock;
 #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
@@ -63,6 +65,9 @@ enum Command {
     /// Verify the read-only Windows installed provider package.
     #[cfg(windows)]
     WindowsProviderPackageSelfTest,
+    /// Verify package bytes through retained canonical Windows file handles.
+    #[cfg(windows)]
+    WindowsRetainedProviderPackageSelfTest,
     /// Exercise the private process-bound Windows diagnostic transport.
     #[cfg(windows)]
     WindowsIpcSelfTest,
@@ -153,6 +158,16 @@ async fn main() {
                 Ok(layout) => println!("Windows provider package verified: {layout:?}; product Serve remains disabled"),
                 Err(error) => {
                     eprintln!("Windows provider package verification failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(windows)]
+        Command::WindowsRetainedProviderPackageSelfTest => {
+            match windows_installed_package::verify_retained(option_env!("DUYA_BUILD_SOURCE_COMMIT")) {
+                Ok(layout) => println!("Windows retained provider package bytes verified: {layout:?}; publisher/Serve remain gated"),
+                Err(error) => {
+                    eprintln!("Windows retained package verification failed: {error}");
                     std::process::exit(1);
                 }
             }

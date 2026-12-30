@@ -49,6 +49,17 @@ struct FileRecord {
 
 #[cfg(windows)]
 pub fn verify_current_executable(build_commit: Option<&str>) -> io::Result<PackageLayout> {
+    verify_current_executable_from_handles(build_commit, open_regular_file)
+}
+
+/// Validate package content using handles supplied from the trusted host's
+/// retained installation-root capability. This only validates bytes and the
+/// build tuple; it never attests the caller's opener or a publisher.
+#[cfg(windows)]
+pub fn verify_current_executable_from_handles(
+    build_commit: Option<&str>,
+    open: impl FnMut(&Path) -> io::Result<File>,
+) -> io::Result<PackageLayout> {
     let commit =
         build_commit.ok_or_else(|| invalid("Windows daemon lacks a build-time source commit"))?;
     let arch = match std::env::consts::ARCH {
@@ -58,10 +69,20 @@ pub fn verify_current_executable(build_commit: Option<&str>) -> io::Result<Packa
     };
     let executable = std::env::current_exe()?;
     check_local_fixed_path(&executable)?;
-    verify_package(&executable, arch, commit)
+    verify_package_from_handles(&executable, arch, commit, open)
 }
 
+#[cfg(test)]
 fn verify_package(executable: &Path, arch: &str, commit: &str) -> io::Result<PackageLayout> {
+    verify_package_from_handles(executable, arch, commit, open_regular_file)
+}
+
+fn verify_package_from_handles(
+    executable: &Path,
+    arch: &str,
+    commit: &str,
+    mut open: impl FnMut(&Path) -> io::Result<File>,
+) -> io::Result<PackageLayout> {
     if !hex_string(commit, 40) || !matches!(arch, "x64" | "arm64") {
         return Err(invalid("invalid Windows daemon build identity"));
     }
@@ -97,7 +118,7 @@ fn verify_package(executable: &Path, arch: &str, commit: &str) -> io::Result<Pac
     };
 
     let mut bytes = Vec::new();
-    open_regular_file(&runtime.join("provider-runtime.json"))?
+    open(&runtime.join("provider-runtime.json"))?
         .take(MANIFEST_CAP + 1)
         .read_to_end(&mut bytes)?;
     if bytes.is_empty() || bytes.len() as u64 > MANIFEST_CAP {
@@ -138,7 +159,7 @@ fn verify_package(executable: &Path, arch: &str, commit: &str) -> io::Result<Pac
         ),
         (worker, manifest.files.worker, 64 * MIB, false),
     ] {
-        verify_file(&file, &record, limit, executable.then_some(arch))?;
+        verify_file(open(&file)?, &record, limit, executable.then_some(arch))?;
     }
     Ok(layout)
 }
@@ -245,11 +266,10 @@ fn check_local_fixed_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn verify_file(file: &Path, record: &FileRecord, max: u64, arch: Option<&str>) -> io::Result<()> {
+fn verify_file(mut file: File, record: &FileRecord, max: u64, arch: Option<&str>) -> io::Result<()> {
     if record.bytes == 0 || record.bytes > max || !hex_string(&record.sha256, 64) {
         return Err(invalid("invalid Windows provider artifact record"));
     }
-    let mut file = open_regular_file(file)?;
     if file.metadata()?.len() != record.bytes {
         return Err(invalid(
             "Windows provider artifact size differs from staged bytes",
@@ -317,6 +337,25 @@ mod tests {
     use serde_json::json;
 
     const COMMIT: &str = "abcdef0123456789abcdef0123456789abcdef01";
+
+    #[test]
+    fn manifest_and_artifact_hashes_are_read_through_supplied_handles() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = fixture(dir.path(), PackageLayout::Desktop, 0xaa64);
+        let runtime = executable.parent().unwrap();
+        let mut names = Vec::new();
+        let result = verify_package_from_handles(&executable, "arm64", COMMIT, |path| {
+            assert_eq!(path.parent(), Some(runtime));
+            names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            open_regular_file(path)
+        }).unwrap();
+        assert_eq!(result, PackageLayout::Desktop);
+        assert_eq!(names, [
+            "provider-runtime.json", "duya-kerneld.exe", "duya-model-provider-bridge.exe",
+            "node.exe", "NODE-LICENSE", "provider-worker.cjs"
+        ]);
+    }
+
 
     fn pe(machine: u16) -> Vec<u8> {
         let mut bytes = vec![0; 512];

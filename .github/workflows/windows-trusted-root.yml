@@ -13,6 +13,8 @@ jobs:
     name: Windows ${{ matrix.arch }} root and lease diagnostics
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
+    env:
+      DUYA_BUILD_SOURCE_COMMIT: ${{ github.sha }}
     strategy:
       fail-fast: false
       matrix:

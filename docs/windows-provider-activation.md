@@ -97,3 +97,12 @@ native tests attempt path/write/hardlink substitution and run an actual
 native fixture image from the checked volume-GUID path while the directory
 and file handles remain held. This primitive is not itself a verified
 publisher or manifest, and it is not yet connected to provider activation.
+
+A separate `windows-retained-provider-package-self-test` diagnostic combines
+the retained-root/file checks with the existing fixed-layout PE, source tuple
+and SHA-256 verifier. It reads the manifest and all five payload files via
+clones of the checked handles while keeping each original handle and nested
+directory alive. The native source test uses copied real architecture PE
+fixtures solely for content and path checks; it verifies a changed worker
+and untrusted write ACL are refused. This is still not publisher
+authentication or a trusted launch approval.
