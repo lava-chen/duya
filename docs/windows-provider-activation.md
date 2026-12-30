@@ -165,3 +165,21 @@ first durable checkpoint, abandons the exact process claim on failed startup,
 reopens the SQLite storage and constructs a new Host, obtains a fresh lease
 epoch, and verifies that the acknowledged input is not replayed. This covers
 only fixture actor-journal recovery, not model side effects or Desktop recovery.
+
+### Native publisher primitive
+
+The Windows-only verifier takes a retained readable file handle and explicit
+approved SHA-256 leaf-certificate fingerprints. It derives the file name from
+the live handle, calls WinVerifyTrust with whole-chain revocation checking and
+no UI, requires exact success and SHA-256-or-stronger signer evidence, then
+pins only the validated leaf signer from the WinTrust state. An empty pin list
+or different signer fails closed. No production publisher is configured and
+no user trust store is modified. A separate native CI fixture uses temporary
+self-signed code-signing certificates on disposable GitHub Windows runners
+only; removes them afterwards; and rejects unsigned, tampered, wrong-pin,
+and untrusted-signer binaries. No fixture certificate can be published.
+
+Signed executable trust alone cannot authenticate adjacent worker JS or the
+provider manifest. The product still needs a publisher-signed manifest/catalog
+covering all exact retained payload bytes, approved production pin/credential,
+and the gated scheduler/provider integration.

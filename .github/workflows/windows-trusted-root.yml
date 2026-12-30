@@ -52,6 +52,9 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --bin duya-kerneld instance_lock
       - name: Confirm product Serve remains unavailable and IPC diagnostic works
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --test windows_daemon_preflight
+      - name: Verify native Authenticode and exact publisher certificate pin
+        shell: pwsh
+        run: kernel/crates/kernel-local-ipc/tests/fixtures/windows-publisher-fixture.ps1 -TargetTriple "${{ matrix.triple }}"
       - name: Check authenticated owner connection to actual host wire protocol
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-host --test windows_owner_ingress
       - name: Verify exact model routes only through trusted native state lease

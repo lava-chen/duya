@@ -23,6 +23,8 @@ pub mod windows_bootstrap;
 pub mod windows_daemon_probe;
 #[cfg(windows)]
 pub mod windows_model_provider_bridge;
+#[cfg(windows)]
+pub mod windows_publisher;
 
 #[cfg(any(windows, test))]
 pub mod windows_provider_package;
