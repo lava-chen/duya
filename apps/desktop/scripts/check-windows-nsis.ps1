@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)][string] $Installer,
-  [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string] $Architecture
+  [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string] $Architecture,
+  [switch] $PackagingOnly
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
@@ -49,7 +50,30 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Installed payload parity failed.' }
   & (Join-Path $resources 'bin/duya-kerneld.exe') windows-provider-package-self-test
   if ($LASTEXITCODE -ne 0) { throw 'Installed daemon rejected the packaged Windows provider runtime.' }
+  & node (Join-Path $PSScriptRoot 'windows-provider-runtime.mjs') verify $appRoot $resources $Architecture
+  if ($LASTEXITCODE -ne 0) { throw 'Installed provider payload parity failed.' }
+  & (Join-Path $resources 'bin/duya-kerneld.exe') windows-ipc-self-test
+  if ($LASTEXITCODE -ne 0) { throw 'Installed daemon IPC diagnostic failed.' }
   Write-Host 'PASS: native Windows NSIS clean install and installed payload parity.'
+  if ($PackagingOnly) {
+    $state = Join-Path $root 'state-must-not-be-created'
+    # Invoke in a separate process and require the specific fail-closed behavior.
+    $errorText = Join-Path $root 'serve.stderr'
+    $serve = Start-Process -FilePath (Join-Path $resources 'bin/duya-kerneld.exe') -ArgumentList @('serve', '--data-dir', ('"' + $state + '"')) -RedirectStandardError $errorText -PassThru
+    try {
+      if (-not $serve.WaitForExit(10000)) { $serve.Kill($true); throw 'Expected fail-closed Serve to exit.' }
+      if ($serve.ExitCode -eq 0 -or (Test-Path -LiteralPath $state) -or
+          -not ((Get-Content -LiteralPath $errorText -Raw).Contains('requires a protected platform transport and state root'))) {
+        throw 'Windows Serve did not fail closed before creating state.'
+      }
+    } finally { $serve.Dispose() }
+    $uninstaller = Join-Path $install 'Uninstall DUYA.exe'
+    if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Missing NSIS uninstaller.' }
+    Invoke-OwnedInstaller -Path $uninstaller -Arguments '/S'
+    if (Test-Path -LiteralPath $exe) { throw 'NSIS uninstaller did not remove Desktop.' }
+    Write-Host 'PASS: packaging-only (install, integrity, diagnostic IPC, expected refusal, uninstall); NOT a product acceptance or release.'
+    return
+  }
   & node (Join-Path $PSScriptRoot 'smoke-release-preflight.mjs') $exe
   if ($LASTEXITCODE -ne 0) { throw 'Installed Desktop/embedded Kernel launch failed.' }
   & node (Join-Path $PSScriptRoot 'smoke-windows-coding.mjs') $exe

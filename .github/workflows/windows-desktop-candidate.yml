@@ -1,0 +1,89 @@
+name: Windows Desktop packaging candidate
+
+on:
+  push:
+    branches: [fix/windows-native-package]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: Windows ${{ matrix.arch }} packaging only
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, triple: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, arch: arm64, triple: aarch64-pc-windows-msvc}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      QA_ARCH: ${{ matrix.arch }}
+      QA_TRIPLE: ${{ matrix.triple }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+      - name: Verify exact native checkout
+        run: |
+          set -euo pipefail
+          node -e 'if (process.platform !== "win32" || process.arch !== process.env.QA_ARCH) process.exit(1)'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain=v1)"
+          printf 'DUYA_CANDIDATE_SHA=%s\nDUYA_CANDIDATE_TREE=%s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+      - name: Build and test native Kernel diagnostics
+        run: |
+          set -euo pipefail
+          export DUYA_BUILD_SOURCE_COMMIT="$GITHUB_SHA"
+          cargo test --manifest-path kernel/Cargo.toml --locked --target "$QA_TRIPLE" -p kernel-local-ipc
+          cargo test --manifest-path kernel/Cargo.toml --locked --target "$QA_TRIPLE" -p kerneld --test windows_daemon_preflight
+          cargo build --manifest-path kernel/Cargo.toml --locked --release --target "$QA_TRIPLE" -p kerneld --bin duya-kerneld -p kernel-local-ipc --bin duya-model-provider-bridge
+      - name: Build Desktop
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          node node_modules/electron/install.js
+          npm run -w @duya/desktop build
+          node apps/desktop/scripts/check-shell.mjs
+      - name: Stage pinned Windows payload and build NSIS installer
+        run: |
+          set -euo pipefail
+          native_dir="$RUNNER_TEMP/duya-native-$QA_ARCH"
+          built_dir="kernel/target/$QA_TRIPLE/release"
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source "$built_dir/duya-kerneld.exe" --platform win32 --arch "$QA_ARCH" --out-dir "$native_dir"
+          cp "$built_dir/duya-model-provider-bridge.exe" "$native_dir/"
+          node scripts/windows-provider-package.mjs --native-dir "$native_dir" --arch "$QA_ARCH" --commit "$GITHUB_SHA"
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source "$native_dir/duya-kerneld.exe" --platform win32 --arch "$QA_ARCH"
+          node apps/desktop/scripts/windows-provider-runtime.mjs stage apps/desktop "$native_dir" "$QA_ARCH"
+          npm run -w @duya/desktop package:built -- --win nsis "--$QA_ARCH" --publish never
+      - name: Validate actual NSIS installer (packaging only)
+        run: |
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          installer="apps/desktop/release/DUYA.Setup.$version.$QA_ARCH.exe"
+          test -f "$installer"
+          pwsh -NoProfile -NonInteractive -File apps/desktop/scripts/check-windows-nsis.ps1 -Installer "$installer" -Architecture "$QA_ARCH" -PackagingOnly
+          printf 'Packaging-only pass. This installer is unsigned and product Kernel startup remains disabled. Not a release.\n' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: windows-packaging-only-not-for-users-${{ matrix.arch }}
+          path: |
+            apps/desktop/release/DUYA.Setup.*.exe
+            apps/desktop/dist-electron/bin/kernel-candidate.json
+            apps/desktop/dist-electron/bin/provider-runtime.json
+          if-no-files-found: error
+          retention-days: 7

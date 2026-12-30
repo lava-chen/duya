@@ -56,6 +56,15 @@ enum SandboxArg {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Verify the read-only Windows installed provider package.
+    #[cfg(windows)]
+    WindowsProviderPackageSelfTest,
+    /// Exercise the private process-bound Windows diagnostic transport.
+    #[cfg(windows)]
+    WindowsIpcSelfTest,
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsIpcSelfTestChild,
     /// Execute one environment request over standard I/O.
     EnvironmentWorker,
     #[cfg(target_os = "linux")]
@@ -120,6 +129,35 @@ fn lock_data_dir(root: &std::path::Path) -> std::io::Result<std::fs::File> {
 async fn main() {
     let cli = Cli::parse();
     match cli.command {
+        #[cfg(windows)]
+        Command::WindowsProviderPackageSelfTest => {
+            match kernel_local_ipc::windows_provider_package::verify_current_executable(
+                option_env!("DUYA_BUILD_SOURCE_COMMIT"),
+            ) {
+                Ok(layout) => println!("Windows provider package verified: {layout:?}; product Serve remains disabled"),
+                Err(error) => {
+                    eprintln!("Windows provider package verification failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(windows)]
+        Command::WindowsIpcSelfTest => {
+            match kernel_local_ipc::windows_daemon_probe::run_parent(env!("CARGO_PKG_VERSION")).await {
+                Ok(()) => println!("Windows IPC diagnostic passed; product Serve remains disabled"),
+                Err(error) => {
+                    eprintln!("Windows IPC diagnostic failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(windows)]
+        Command::WindowsIpcSelfTestChild => {
+            if let Err(error) = kernel_local_ipc::windows_daemon_probe::run_child(env!("CARGO_PKG_VERSION")).await {
+                eprintln!("Windows IPC diagnostic child failed: {error}");
+                std::process::exit(1);
+            }
+        }
         #[cfg(target_os = "linux")]
         Command::EgressBridge { command } => match kernel_env_local::proxy_bridge::run(&command).await {
             Ok(code) => std::process::exit(code),

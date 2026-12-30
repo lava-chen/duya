@@ -30,5 +30,8 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+kernel-local-ipc = { path = "../kernel-local-ipc" }
+
 [features]
 linux-app-admission = ["kernel-host/linux-app-admission", "kernel-storage-sqlite/linux-app-admission"]

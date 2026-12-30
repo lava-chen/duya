@@ -974,6 +974,7 @@ dependencies = [
  "kernel-env-local",
  "kernel-environment",
  "kernel-host",
+ "kernel-local-ipc",
  "kernel-storage-sqlite",
  "libc",
  "serde",
