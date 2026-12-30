@@ -641,6 +641,28 @@ pub async fn run_windows_owned_harness_preflight(
     use std::process::Stdio;
     use std::time::Duration;
 
+    // Abandoned authenticated launch attempts still own exactly one claim.
+    // Reconcile even if spawn fails before hello or the future is dropped.
+    struct ClaimGuard {
+        host: Arc<KernelHost>,
+        actor_id: String,
+        epoch: LeaseEpoch,
+    }
+    impl Drop for ClaimGuard {
+        fn drop(&mut self) {
+            let _ = self.host.storage.handle_crash(kernel_core::HandleCrashParams {
+                actor_id: self.actor_id.clone(),
+                expected_epoch: self.epoch,
+                reason: "owned_harness_preflight_ended".into(),
+                now_ms: KernelHost::now_ms(),
+            });
+        }
+    }
+    let _claim = ClaimGuard {
+        host: Arc::clone(&host),
+        actor_id: actor_id.clone(),
+        epoch: expected_epoch,
+    };
     let mut child = command
         .env_remove("DUYA_KERNEL_SOCKET")
         .env_remove("DUYA_WARM_TOKEN")
@@ -656,6 +678,7 @@ pub async fn run_windows_owned_harness_preflight(
     let read = child.stdout.take().ok_or_else(|| std::io::Error::other("missing actor stdout"))?;
     let write = child.stdin.take().ok_or_else(|| std::io::Error::other("missing actor stdin"))?;
     let connection_shutdown = shutdown.child_token();
+    let _connection_guard = connection_shutdown.clone().drop_guard();
     let mut connection = tokio::spawn(handle_local_stream(
         host,
         tokio::io::join(read, write),

@@ -73,7 +73,7 @@ async fn actual_sdk_actor_owned_stdio_echo_and_scope() {
             }).unwrap();
         }
         let mut command = tokio::process::Command::new(&node);
-        command.arg(&script);
+        command.arg(&script).env_remove("DUYA_TEST_RECOVERY");
         if wrong_actor {
             command.env("DUYA_TEST_WRONG_ACTOR", "1");
         } else {
@@ -94,7 +94,7 @@ async fn actual_sdk_actor_owned_stdio_echo_and_scope() {
         assert!(status.unwrap().unwrap().success());
         let actor_record = storage.get_actor(actor).unwrap().unwrap();
         if wrong_actor {
-            assert_eq!(actor_record.status, ActorStatus::Starting);
+            assert_eq!(actor_record.status, ActorStatus::Parked);
             assert_eq!(actor_record.latest_cp_seq, 0);
         } else if stale_epoch {
             assert_ne!(actor_record.status, ActorStatus::Active);
@@ -110,4 +110,119 @@ async fn actual_sdk_actor_owned_stdio_echo_and_scope() {
     drop(storage);
     drop(lease);
     drop(root);
+}
+
+#[tokio::test]
+async fn actual_sdk_actor_crash_and_resume_without_replay() {
+    let node = std::env::var_os("DUYA_TEST_NODE_BIN").expect("native Node fixture path");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs");
+    let fixture = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+    let root = WindowsStateRoot::acquire_or_create(&fixture.path().join("state")).unwrap();
+    let lease = root.acquire_instance_lease().unwrap();
+    let storage = Arc::new(
+        SqliteStorage::open(SqliteStorageConfig::new(&lease.checked_sqlite_path().unwrap())).unwrap(),
+    );
+    let host = KernelHost::new(
+        KernelHostConfig::new(root.path().join("unused.sock"), "full"),
+        storage.clone(),
+        Arc::new(DriverDispatcher::default()),
+    );
+    let actor = "echo-recover";
+    let now = KernelHost::now_ms();
+    storage.create_actor(CreateActorParams {
+        actor_id: actor.into(),
+        parent_actor_id: None,
+        root_correlation_id: "fixture-recovery".into(),
+        harness_spec: HarnessSpec::Template { name: "fixture-echo".into() },
+        mounts: vec![],
+        environment: None,
+        grants: vec![],
+        budget: BudgetSpec::default(),
+        supervision: SupervisionPolicy::default(),
+        metadata: json!({}),
+        max_consecutive_failures: 3,
+        now_ms: now,
+    }).unwrap();
+    storage.admit_message(AdmitMessageParams {
+        actor_id: actor.into(),
+        idempotency_key: "fixture-message".into(),
+        priority: MessagePriority::Normal,
+        sender: SenderIdentity { kind: SenderKind::Client, id: "test-owner".into() },
+        correlation_id: None,
+        causation_ref: None,
+        payload: json!({"question":"fixture request"}),
+        now_ms: now,
+    }).unwrap();
+    let token = format!("fixture-only-{}", ulid::Ulid::new());
+    let claim = storage.claim_lease(ClaimLeaseParams {
+        actor_id: actor.into(), lease_token_hash: sha256_hex(token.as_bytes()),
+        ttl_ms: 20_000, now_ms: now,
+    }).unwrap();
+    let cancel = CancellationToken::new();
+    let mut command = tokio::process::Command::new(&node);
+    command.arg(&script)
+        .env("DUYA_TEST_RECOVERY", "kill_after_commit")
+        .env_remove("DUYA_TEST_STALE_EPOCH")
+        .env_remove("DUYA_TEST_WRONG_ACTOR");
+    let first = tokio::spawn(kernel_host::server::run_windows_owned_harness_preflight(
+        host.clone(), command, actor.into(), token, claim.epoch, cancel.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if storage.get_actor(actor).unwrap().unwrap().latest_cp_seq == 1 {
+                break;
+            }
+            assert!(!first.is_finished(), "fixture exited before first checkpoint");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }).await.unwrap();
+    cancel.cancel();
+    let killed = tokio::time::timeout(Duration::from_secs(10), first).await.unwrap().unwrap().unwrap();
+    assert!(!killed.success());
+    let parked = storage.get_actor(actor).unwrap().unwrap();
+    assert_eq!(parked.status, ActorStatus::Parked);
+    assert_eq!(parked.latest_cp_seq, 1);
+    assert_eq!(parked.consecutive_failures, 1);
+
+    // New host instance, same durable DB; this is recovery of actor state,
+    // not installed Desktop shutdown/restart or external side effects.
+    drop(host);
+    drop(storage);
+    let storage = Arc::new(
+        SqliteStorage::open(SqliteStorageConfig::new(&lease.checked_sqlite_path().unwrap())).unwrap(),
+    );
+    let host = KernelHost::new(
+        KernelHostConfig::new(root.path().join("unused.sock"), "full"),
+        storage.clone(),
+        Arc::new(DriverDispatcher::default()),
+    );
+    let next_token = format!("fixture-only-{}", ulid::Ulid::new());
+    if let Some(wake) = parked.wake_at_ms {
+        let wait = (wake - KernelHost::now_ms()).max(0) as u64;
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+    }
+    let now = KernelHost::now_ms();
+    let recovered = storage.claim_lease(ClaimLeaseParams {
+        actor_id: actor.into(), lease_token_hash: sha256_hex(next_token.as_bytes()),
+        ttl_ms: 20_000, now_ms: now,
+    }).unwrap();
+    assert!(recovered.epoch > claim.epoch);
+    let mut command = tokio::process::Command::new(&node);
+    command.arg(&script)
+        .env("DUYA_TEST_RECOVERY", "resume")
+        .env_remove("DUYA_TEST_STALE_EPOCH")
+        .env_remove("DUYA_TEST_WRONG_ACTOR");
+    let status = tokio::time::timeout(Duration::from_secs(20),
+        kernel_host::server::run_windows_owned_harness_preflight(
+            host, command, actor.into(), next_token, recovered.epoch, CancellationToken::new(),
+        ),
+    ).await.unwrap().unwrap();
+    assert!(status.success());
+    let actor_record = storage.get_actor(actor).unwrap().unwrap();
+    assert_eq!(actor_record.status, ActorStatus::Terminated);
+    assert_eq!(actor_record.latest_cp_seq, 2);
+    let journal = storage.read_journal(actor, 0, false).unwrap();
+    assert_eq!(journal.iter().filter(|e| e.event_type == "fixture.echo").count(), 1);
+    assert_eq!(journal.iter().filter(|e| e.event_type == "fixture.recovered").count(), 1);
 }

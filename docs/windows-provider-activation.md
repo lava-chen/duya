@@ -159,3 +159,9 @@ operations. This is not a sandbox or third-party harness authorization.
 The normal Serve path stays disabled pending package provenance, production
 actor launch / recovery, supported Windows capability policies, exact model
 mount admission, and installed Desktop-to-harness validation.
+
+The owned actor diagnostic also exercises actual child termination after the
+first durable checkpoint, abandons the exact process claim on failed startup,
+reopens the SQLite storage and constructs a new Host, obtains a fresh lease
+epoch, and verifies that the acknowledged input is not replayed. This covers
+only fixture actor-journal recovery, not model side effects or Desktop recovery.
