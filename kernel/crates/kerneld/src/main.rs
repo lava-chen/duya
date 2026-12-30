@@ -4,6 +4,8 @@
 
 #[cfg(unix)]
 mod environment_worker;
+#[cfg(all(windows, test))]
+mod instance_lock;
 #[cfg(all(target_os = "linux", feature = "linux-app-admission"))]
 mod private_app_control;
 #[cfg(unix)]

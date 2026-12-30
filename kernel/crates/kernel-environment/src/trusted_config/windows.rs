@@ -29,10 +29,11 @@ use windows_sys::Win32::{
         WinLocalSystemSid,
     },
     Storage::FileSystem::{
-        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ,
-        FILE_TYPE_DISK, GetDriveTypeW, GetFileType, MOVEFILE_REPLACE_EXISTING,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL,
+        CREATE_NEW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_TYPE_DISK, FILE_WRITE_DATA,
+        GetDriveTypeW, GetFileType, GetFinalPathNameByHandleW, MOVEFILE_REPLACE_EXISTING,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL, VOLUME_NAME_GUID,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -83,6 +84,156 @@ fn fixed_volume_path(path: &Path) -> io::Result<PathBuf> {
     Ok(absolute)
 }
 
+/// Existing, application-private root. Retains the volume and every opened
+/// ancestor with sharing that denies replacement. This is not yet an
+/// authorization token for mutable paths *below* the root.
+pub struct WindowsStateRoot {
+    path: PathBuf,
+    _chain: Vec<File>,
+}
+
+impl WindowsStateRoot {
+    /// Open an existing root. No directory, configuration or database is
+    /// created before endpoint admission. Strictly reject unfamiliar layouts.
+    pub fn acquire(path: &Path) -> io::Result<Self> {
+        let (drive, names) = state_components(path)?;
+        let volume = PathBuf::from(format!("{}:\\", char::from(drive)));
+        let root = open_directory(&volume, AclPolicy::Ancestor)?;
+
+        // Resolve a drive letter to its stable volume GUID using the held
+        // object, not a second path lookup. A substituted/mapped directory
+        // must not be treated as a drive root with unchecked ancestors.
+        let mut canonical = final_volume_path(&root)?;
+        let canonical_text = canonical.as_os_str().to_string_lossy();
+        if !canonical_text.starts_with(r"\\?\Volume{")
+            || !canonical_text.ends_with("}\\")
+            || canonical_text.matches('\\').count() != 4
+        {
+            return Err(denied("state root must originate at a real volume root"));
+        }
+        let mut chain = vec![root];
+        for (i, name) in names.iter().enumerate() {
+            canonical.push(name);
+            let policy = if i + 1 == names.len() {
+                AclPolicy::Private
+            } else {
+                AclPolicy::Ancestor
+            };
+            let dir = open_directory(&canonical, policy)?;
+            // Reject short-name/normalization aliases and retain only an
+            // ordinary directory at the exact component we intended.
+            if final_volume_path(&dir)? != canonical {
+                return Err(denied(
+                    "state-root component is not its canonical directory",
+                ));
+            }
+            chain.push(dir);
+        }
+        Ok(Self {
+            path: canonical,
+            _chain: chain,
+        })
+    }
+
+    /// Stable volume path; valid only while the root object is retained.
+    /// Callers still need a checked child-path API before opening state files.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn state_components(path: &Path) -> io::Result<(u8, Vec<std::ffi::OsString>)> {
+    let mut components = path.components();
+    let drive = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(drive) => drive,
+            _ => return Err(denied("expected an ordinary local drive path")),
+        },
+        _ => return Err(denied("expected an absolute local drive path")),
+    };
+    if components.next() != Some(Component::RootDir) {
+        return Err(denied("expected an absolute local drive path"));
+    }
+    let drive_root = [u16::from(drive), b':' as u16, b'\\' as u16, 0];
+    if unsafe { GetDriveTypeW(drive_root.as_ptr()) } != FIXED_DRIVE {
+        return Err(denied("state root must be on a local fixed drive"));
+    }
+    let mut names = Vec::new();
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(denied("state path may not contain parent components"));
+        };
+        let units: Vec<u16> = name.encode_wide().collect();
+        if units.is_empty()
+            || units.iter().any(|c| {
+                *c < 32
+                    || [
+                        b':' as u16,
+                        b'<' as u16,
+                        b'>' as u16,
+                        b'"' as u16,
+                        b'|' as u16,
+                        b'?' as u16,
+                        b'*' as u16,
+                    ]
+                    .contains(c)
+            })
+            || [b'.' as u16, b' ' as u16].contains(units.last().unwrap())
+        {
+            return Err(denied("state path is not a canonical Windows component"));
+        }
+        names.push(name.to_owned());
+    }
+    if names.is_empty() {
+        return Err(denied(
+            "a filesystem volume is not an application state root",
+        ));
+    }
+    Ok((drive, names))
+}
+
+fn open_directory(path: &Path, policy: AclPolicy) -> io::Result<File> {
+    let file = OpenOptions::new()
+        // Metadata-only opens do not reliably participate in sharing checks.
+        // Request real directory read/list access so deny-write/delete sharing
+        // is enforced for the lifetime of the retained handle.
+        .access_mode(GENERIC_READ | READ_CONTROL)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
+        || !metadata.is_dir()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(denied("state-root component must be an ordinary directory"));
+    }
+    check_descriptor(&file, policy)?;
+    Ok(file)
+}
+
+fn final_volume_path(file: &File) -> io::Result<PathBuf> {
+    let mut buf = vec![0u16; 32768];
+    let count = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            VOLUME_NAME_GUID,
+        )
+    };
+    if count == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if count as usize >= buf.len() {
+        return Err(denied("state-root canonical path exceeds the Win32 limit"));
+    }
+    use std::os::windows::ffi::OsStringExt;
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buf[..count as usize],
+    )))
+}
+
 pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     let absolute = fixed_volume_path(path)?;
     let file = OpenOptions::new()
@@ -107,13 +258,13 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
 
 pub(super) fn open(path: &Path) -> io::Result<File> {
     let file = open_regular(path)?;
-    check_descriptor(&file, false)?;
+    check_descriptor(&file, AclPolicy::Config)?;
     Ok(file)
 }
 
 pub(super) fn open_private(path: &Path) -> io::Result<File> {
     let file = open_regular(path)?;
-    check_descriptor(&file, true)?;
+    check_descriptor(&file, AclPolicy::Private)?;
     Ok(file)
 }
 
@@ -127,8 +278,7 @@ fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-pub(super) fn create_private(path: &Path) -> io::Result<File> {
-    let wide = wide_path(path)?;
+fn current_user_sid_text() -> io::Result<String> {
     let token = token_user_buffer()?;
     // SAFETY: TokenUser initialized the aligned buffer, kept alive across both conversions.
     let user = unsafe { (*token.as_ptr().cast::<TOKEN_USER>()).User.Sid };
@@ -154,6 +304,12 @@ pub(super) fn create_private(path: &Path) -> io::Result<File> {
         return Err(denied("unexpected Windows process user SID string"));
     }
     drop(sid_allocation);
+    Ok(sid)
+}
+
+pub(super) fn create_private(path: &Path) -> io::Result<File> {
+    let wide = wide_path(path)?;
+    let sid = current_user_sid_text()?;
     let sddl: Vec<u16> = format!("O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)")
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -199,7 +355,7 @@ pub(super) fn create_private(path: &Path) -> io::Result<File> {
     let file = unsafe { File::from_raw_handle(raw) };
     // Some fixed volumes do not enforce NTFS-style ACLs. Verify the DACL on
     // the new handle before returning a writer for credentials or other data.
-    if let Err(error) = check_descriptor(&file, true) {
+    if let Err(error) = check_descriptor(&file, AclPolicy::Private) {
         drop(file);
         let _ = std::fs::remove_file(path);
         return Err(error);
@@ -265,7 +421,29 @@ fn token_user_buffer() -> io::Result<Vec<usize>> {
     Ok(buf)
 }
 
-fn check_descriptor(file: &File, private: bool) -> io::Result<()> {
+#[derive(Clone, Copy)]
+enum AclPolicy {
+    Config,
+    Private,
+    Ancestor,
+}
+
+impl AclPolicy {
+    fn allows_untrusted(self, mask: u32) -> bool {
+        match self {
+            Self::Config => allow_mask(false, mask),
+            Self::Private => mask == 0,
+            // Directory creation rights on the system volume do not confer
+            // authority over existing children. For a retained ancestor
+            // handle, we additionally deny write/delete sharing, so an
+            // untrusted principal cannot open the directory for reparse/data
+            // modification or rename while we use it.
+            Self::Ancestor => mask & !(READ_ONLY_RIGHTS | FILE_WRITE_DATA | FILE_APPEND_DATA) == 0,
+        }
+    }
+}
+
+fn check_descriptor(file: &File, policy: AclPolicy) -> io::Result<()> {
     let token = token_user_buffer()?;
     // SAFETY: a successful TokenUser call initialized this aligned structure.
     let user = unsafe { (*token.as_ptr().cast::<TOKEN_USER>()).User.Sid };
@@ -293,10 +471,18 @@ fn check_descriptor(file: &File, private: bool) -> io::Result<()> {
     );
     // SAFETY: user and owner are checked non-null before the Win32 SID operations;
     // both backing allocations live to the end of this function.
-    if user.is_null() || owner.is_null() || unsafe { EqualSid(user, owner) } == 0 {
-        return Err(denied(
-            "model configuration is not owned by the Kernel user",
-        ));
+    if user.is_null()
+        || owner.is_null()
+        || unsafe { IsValidSid(user) } == 0
+        || unsafe { IsValidSid(owner) } == 0
+        || unsafe {
+            EqualSid(user, owner) == 0
+                && !(matches!(policy, AclPolicy::Ancestor)
+                    && (IsWellKnownSid(owner, WinLocalSystemSid) != 0
+                        || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0))
+        }
+    {
+        return Err(denied("host path is not owned by an approved principal"));
     }
     // A null DACL would grant full access. An unfamiliar ACL is rejected as well.
     // SAFETY: GetSecurityInfo returned the ACL within the live descriptor.
@@ -342,13 +528,8 @@ fn check_descriptor(file: &File, private: bool) -> io::Result<()> {
                 || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
         };
-        if private && !trusted && mask != 0 {
-            return Err(denied("private settings grant non-owner file access"));
-        }
-        if !allow_mask(trusted, mask) {
-            return Err(denied(
-                "model configuration grants non-owner file modification",
-            ));
+        if !trusted && !policy.allows_untrusted(mask) {
+            return Err(denied("host path grants unauthorized access rights"));
         }
     }
     Ok(())
@@ -365,6 +546,169 @@ mod tests {
         Foundation::{GENERIC_ALL, GENERIC_WRITE},
         Storage::FileSystem::{DELETE, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER},
     };
+
+    fn make_directory(path: &Path, extra_ace: &str) {
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+        let sid = current_user_sid_text().unwrap();
+        let sddl: Vec<u16> =
+            format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA){extra_ace}")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+        let mut raw = null_mut();
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut raw,
+                    null_mut(),
+                )
+            },
+            0
+        );
+        let descriptor = SecurityDescriptor(NonNull::new(raw).unwrap());
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0.as_ptr(),
+            bInheritHandle: 0,
+        };
+        let wide = wide_path(path).unwrap();
+        assert_ne!(
+            unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) },
+            0,
+            "create directory: {}",
+            io::Error::last_os_error()
+        );
+    }
+
+    fn canonical_local_path(path: &Path) -> PathBuf {
+        let path = path.canonicalize().unwrap();
+        let raw = path.to_str().unwrap();
+        PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(raw))
+    }
+
+    fn fixture_parent() -> (tempfile::TempDir, PathBuf) {
+        let base = std::env::var_os("LOCALAPPDATA").expect("native user profile");
+        let fixture = tempfile::Builder::new()
+            .prefix("duya-state-root-")
+            .tempdir_in(base)
+            .unwrap();
+        let path = canonical_local_path(fixture.path());
+        (fixture, path)
+    }
+
+    #[test]
+    fn state_root_retains_each_ancestor_and_allows_ordinary_child_io() {
+        let (_fixture, parent) = fixture_parent();
+        let private_parent = parent.join("private");
+        make_directory(&private_parent, "");
+        let state = private_parent.join("state");
+        make_directory(&state, "");
+        let root = WindowsStateRoot::acquire(&state).expect("ordinary private state root");
+        assert!(
+            root.path()
+                .as_os_str()
+                .to_string_lossy()
+                .starts_with(r"\\?\Volume{")
+        );
+        assert!(std::fs::rename(&private_parent, parent.join("replaced")).is_err());
+        assert!(std::fs::rename(&state, private_parent.join("moved")).is_err());
+        assert!(
+            OpenOptions::new()
+                .access_mode(FILE_WRITE_DATA)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&state)
+                .is_err()
+        );
+        std::fs::write(root.path().join("fixture"), b"state").unwrap();
+        assert_eq!(std::fs::read(state.join("fixture")).unwrap(), b"state");
+        // Exercise real SQLite file creation and WAL operations while every
+        // ancestor remains locked. This is a fresh fixture, not validation of
+        // arbitrary pre-existing databases or redirected sidecars.
+        let db = root.path().join("kernel.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        conn.execute_batch("CREATE TABLE proof (v INTEGER); INSERT INTO proof VALUES (23)")
+            .unwrap();
+        assert!(root.path().join("kernel.db-wal").is_file());
+        assert!(root.path().join("kernel.db-shm").is_file());
+        let read = rusqlite::Connection::open(&db).unwrap();
+        let actual: i64 = read
+            .query_row("SELECT v FROM proof", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(actual, 23);
+        drop(read);
+        drop(conn);
+        drop(root);
+        std::fs::rename(&private_parent, parent.join("released")).unwrap();
+    }
+
+    #[test]
+    fn state_root_rejects_untrusted_leaf_and_ancestor_rights() {
+        let (_fixture, parent) = fixture_parent();
+        let public_leaf = parent.join("public-leaf");
+        make_directory(&public_leaf, "(A;;FR;;;WD)");
+        assert!(WindowsStateRoot::acquire(&public_leaf).is_err());
+
+        let public_parent = parent.join("public-parent");
+        make_directory(&public_parent, "(A;;FA;;;WD)");
+        let private_leaf = public_parent.join("private-leaf");
+        make_directory(&private_leaf, "");
+        assert!(WindowsStateRoot::acquire(&private_leaf).is_err());
+
+        for forbidden in [
+            FILE_WRITE_DATA,
+            GENERIC_WRITE,
+            GENERIC_ALL,
+            DELETE,
+            WRITE_DAC,
+            WRITE_OWNER,
+        ] {
+            assert!(!AclPolicy::Private.allows_untrusted(forbidden));
+        }
+        assert!(!AclPolicy::Ancestor.allows_untrusted(DELETE | WRITE_DAC | WRITE_OWNER));
+    }
+
+    #[test]
+    fn state_root_rejects_directory_junction_in_ancestry() {
+        let (_fixture, parent) = fixture_parent();
+        let target = parent.join("target");
+        make_directory(&target, "");
+        let state = target.join("state");
+        make_directory(&state, "");
+        let alias = parent.join("junction");
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert!(WindowsStateRoot::acquire(&alias).is_err());
+        assert!(WindowsStateRoot::acquire(&alias.join("state")).is_err());
+    }
+
+    #[test]
+    fn state_root_rejects_non_absolute_remote_or_parent_paths() {
+        for invalid in [
+            r"relative\state",
+            r"C:state",
+            r"\\remote\share\state",
+            r"\\?\C:\state",
+            r"C:\",
+            r"C:\dir\..\state",
+            r"C:\state:stream",
+        ] {
+            assert!(
+                WindowsStateRoot::acquire(Path::new(invalid)).is_err(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn private_file_creation_and_replacement_keep_credentials_confidential() {

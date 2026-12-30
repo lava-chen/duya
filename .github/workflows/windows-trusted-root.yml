@@ -1,0 +1,41 @@
+name: Windows trusted state root diagnostics
+
+on:
+  push:
+    branches: [fix/windows-trusted-root]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  state-root:
+    name: Windows ${{ matrix.arch }} root and lease diagnostics
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, triple: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, arch: arm64, triple: aarch64-pc-windows-msvc}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel -> target
+          key: state-root-${{ matrix.triple }}
+      - name: Check real Windows state-root handles and adversarial fixtures
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::tests
+      - name: Check instance lease exclusion and released lease
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --bin duya-kerneld instance_lock
+      - name: Confirm product Serve remains unavailable and IPC diagnostic works
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --test windows_daemon_preflight

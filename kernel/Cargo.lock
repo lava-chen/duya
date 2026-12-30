@@ -885,6 +885,7 @@ dependencies = [
  "duya-protocol",
  "kernel-core",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
