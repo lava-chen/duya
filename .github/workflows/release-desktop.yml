@@ -35,6 +35,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: desktop-013-assembly-and-promotion
+  cancel-in-progress: false
 jobs:
   assemble:
     if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/release/desktop-0.1.3-assembly' && inputs.mode == 'stage'

@@ -7,6 +7,8 @@ from assemble import (
 )
 PUBLIC=INSTALLERS|SIGNED_META|{"SHA256SUMS","release-manifest.json","RPM-ACCEPTANCE.json"}
 REQUIRED={"signature","freshInstall","legacyUpgrade","reinstall","launch","uninstall","coexistence"}
+STAGING_COMMIT="eee839922be4203eee1ca5dd05c6fe69268f406a"
+STAGING_RUN=52779182652
 def approved(mode):
     need(os.environ.get("GITHUB_REPOSITORY")==ROOT and os.environ.get("GITHUB_REF")=="refs/heads/"+BRANCH and
          os.environ.get("GITHUB_ACTOR")=="lava-chen" and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch",
@@ -51,7 +53,7 @@ def remote_assets(release,directory,*,allow_missing):
 def load_stage(directory, temp, proof):
     rid=int(os.environ["STAGE_RUN"]); aid=int(os.environ["STAGE_ARTIFACT"])
     sha=os.environ["STAGE_COMMIT"]; zip_digest=os.environ["STAGE_DIGEST"]
-    need(HEX(40).fullmatch(sha) and HEX(64).fullmatch(zip_digest),"staging input pin malformed")
+    need(sha==STAGING_COMMIT and rid==STAGING_RUN and HEX(64).fullmatch(zip_digest),"staging input must pin the reviewed assembly run and commit")
     r=checked_run(rid,".github/workflows/release-desktop.yml",sha=sha,branch=BRANCH)
     checked_jobs(r,{"assemble":{"Assemble and verify exact reviewed six installers","Store ready release bytes without publication"}})
     a=artifact(r,f"desktop-0.1.3-verified-release-{rid}-{r['run_attempt']}",aid,zip_digest)
@@ -67,12 +69,14 @@ def load_stage(directory, temp, proof):
         need(claimed=={"sha256":digest(p),"bytes":p.stat().st_size},"stage asset mismatch "+name)
     verify_signed(directory,temp,verify_original=False)
     need(proof["signedRPMSHA256"]==digest(directory/RPM),"reviewed signed RPM differs from staged bytes")
-    acceptance={**proof,"schema":1,"status":"PASS","stagingArtifactId":aid,"stagingArchiveSHA256":zip_digest}
+    acceptance={**proof,"schema":1,"status":"PASS","stagingArtifactId":aid,"stagingArchiveSHA256":zip_digest,
+                "scope":{"launch":"nonroot Xvfb installed Desktop Coding, protected embedded Kernel, graceful exit; not GNOME Software/full desktop",
+                         "coexistence":"synthetic packages occupying the exact legacy Duya and zcode conflict paths, with state sentinels; not a real old-app migration"}}
     (directory/"RPM-ACCEPTANCE.json").write_text(json.dumps(acceptance,sort_keys=True,indent=2)+"\n")
     notes=(directory/"RELEASE-NOTES.md").read_text()
     marker="<!-- RPM_ACCEPTANCE_REQUIRED -->"
     need(notes.count(marker)==1,"release notes lack explicit acceptance placeholder")
-    notes=notes.replace(marker,"The exact signed RPM also passed independent Fedora 45 x86-64 installation, 0.1.2 upgrade, same-version reinstall, launch, coexistence and final uninstall checks. See `RPM-ACCEPTANCE.json` for the exact signed RPM SHA256 and acceptance report digest.\n\nRPM 已通过 Fedora 45 同版制品原生验收：正常安装、0.1.2 升级、重装、启动、共存及卸载。")
+    notes=notes.replace(marker,"The exact signed RPM also passed independent Fedora 45 x86-64 installation, 0.1.2 upgrade, same-version reinstall and final uninstall checks. The launch check exercised nonroot Desktop Coding with the protected embedded Kernel under Xvfb and confirmed graceful exit; it was not a GNOME Software or full-desktop acceptance. Coexistence checks used packages occupying the exact legacy Duya/zcode conflict paths with state sentinels, not a full migration from real legacy applications. See `RPM-ACCEPTANCE.json` for the exact tested RPM SHA256, scope and acceptance report digest.\n\nRPM 已通过 Fedora 45 同版签名制品验收：安装、0.1.2 升级、重装、卸载；非 root 的 Xvfb 环境验证实际 Coding 界面、受保护内嵌 Kernel 及正常退出，旧 Duya/zcode 冲突路径由测试包占位验证。不代表 GNOME Software 或真实旧应用数据迁移验收。")
     (directory/"RELEASE-NOTES.md").write_text(notes)
 
 def execute(mode):
