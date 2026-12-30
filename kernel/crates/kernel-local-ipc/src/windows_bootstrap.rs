@@ -206,9 +206,40 @@ impl AuthenticatedBridgeServer {
         Ok(&mut self.server)
     }
 
+    /// Transfer a single, already verified persistent owner connection.
+    /// No constructor accepts a raw pipe or caller-supplied identity.
+    pub async fn accept_owned(mut self, deadline: Instant) -> io::Result<VerifiedOwnerStream> {
+        self.accept(deadline).await?;
+        Ok(VerifiedOwnerStream {
+            server: self.server,
+            owner: self.owner,
+        })
+    }
+
     /// The service must close each one-shot exchange before accepting again.
     pub fn disconnect(&mut self) -> io::Result<()> {
         self.server.disconnect()
+    }
+}
+
+/// Runtime capability proving the connected pipe was checked against the
+/// retained native launcher process, before any wire bytes were read.
+pub struct VerifiedOwnerStream {
+    server: NamedPipeServer,
+    owner: OwnedHandle,
+}
+
+impl VerifiedOwnerStream {
+    /// The watch retains the original process handle and resolves on loss.
+    /// A consumer serving a persistent connection must act on this future.
+    pub fn into_connection(
+        self,
+    ) -> (
+        NamedPipeServer,
+        impl Future<Output = io::Result<()>> + Send + 'static,
+    ) {
+        let Self { server, owner } = self;
+        (server, async move { wait_for_owner_loss(&owner).await })
     }
 }
 

@@ -6,8 +6,9 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-#[cfg(unix)]
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
@@ -508,6 +509,68 @@ enum ConnRole {
     Client,
 }
 
+// This role is assigned by the actual transport after peer verification.
+// It is never deserialized from a request or selectable by external callers.
+#[derive(Clone, Copy)]
+enum LocalIngress {
+    #[cfg(unix)]
+    UnixOwner,
+    #[cfg(unix)]
+    UnixPeer,
+    #[cfg(unix)]
+    UnixHarness,
+    #[cfg(windows)]
+    VerifiedWindowsOwner,
+}
+
+impl LocalIngress {
+    fn allows_client(self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Self::UnixHarness => false,
+            _ => true,
+        }
+    }
+
+    fn allows_harness(self) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::VerifiedWindowsOwner => false,
+            _ => true,
+        }
+    }
+
+    fn owner_authority(self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Self::UnixOwner => true,
+            #[cfg(windows)]
+            Self::VerifiedWindowsOwner => true,
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    }
+}
+
+/// Limit allocation before reading, not after an unbounded read_until has
+/// already consumed an attacker-controlled frame.
+async fn read_local_frame<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    let n = reader
+        .take((MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', line)
+        .await?;
+    if n != 0 && n <= MAX_FRAME_BYTES && line.last() != Some(&b'\n') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "incomplete local frame",
+        ));
+    }
+    Ok(n)
+}
+
 #[cfg(unix)]
 async fn handle_connection(
     host: Arc<KernelHost>,
@@ -515,21 +578,72 @@ async fn handle_connection(
     shutdown: CancellationToken,
     harness_only: bool,
 ) {
+    let ingress = if harness_only {
+        LocalIngress::UnixHarness
+    } else if stream
+        .peer_cred()
+        .is_ok_and(|peer| peer.uid() == unsafe { libc::geteuid() })
+    {
+        LocalIngress::UnixOwner
+    } else {
+        LocalIngress::UnixPeer
+    };
+    handle_local_stream(host, stream, shutdown, ingress).await;
+}
+
+/// Only a capability returned by the process-bound native pipe acceptor can
+/// enter this path. It is not called by Serve until Windows admission gates
+/// are satisfied, and this owner stream cannot become a Harness transport.
+#[cfg(windows)]
+pub async fn run_verified_windows_owner_stream(
+    host: Arc<KernelHost>,
+    authenticated: kernel_local_ipc::windows_bootstrap::VerifiedOwnerStream,
+    shutdown: CancellationToken,
+) {
+    let (stream, owner_loss) = authenticated.into_connection();
+    let connection_shutdown = shutdown.child_token();
+    let monitor_shutdown = connection_shutdown.clone();
+    let watch = tokio::spawn(async move {
+        tokio::select! {
+            _ = monitor_shutdown.cancelled() => {},
+            _ = owner_loss => monitor_shutdown.cancel(),
+        }
+    });
+    handle_local_stream(
+        host,
+        stream,
+        connection_shutdown.clone(),
+        LocalIngress::VerifiedWindowsOwner,
+    )
+    .await;
+    connection_shutdown.cancel();
+    let _ = watch.await;
+}
+
+async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    host: Arc<KernelHost>,
+    stream: S,
+    shutdown: CancellationToken,
+    ingress: LocalIngress,
+) {
     let conn_id = format!("conn_{}", Ulid::new());
-    // Job logs and controls are local to the daemon's OS identity, or to
-    // the protected loopback transport.
-    let jobs_authorized = !harness_only
-        && stream
-            .peer_cred()
-            .is_ok_and(|peer| peer.uid() == unsafe { libc::geteuid() });
-    let (read_half, mut write_half) = stream.into_split();
+    let (read_half, mut write_half) = tokio::io::split(stream);
+
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireFrame>();
 
+    let writer_shutdown = shutdown.clone();
     let writer_task = tokio::spawn(async move {
-        while let Some(frame) = out_rx.recv().await {
+        while let Some(frame) = tokio::select! {
+            _ = writer_shutdown.cancelled() => None,
+            frame = out_rx.recv() => frame,
+        } {
             if let Ok(mut line) = serde_json::to_string(&frame) {
                 line.push('\n');
-                if write_half.write_all(line.as_bytes()).await.is_err() {
+                let result = tokio::select! {
+                    _ = writer_shutdown.cancelled() => break,
+                    result = write_half.write_all(line.as_bytes()) => result,
+                };
+                if result.is_err() {
                     break;
                 }
             }
@@ -547,7 +661,7 @@ async fn handle_connection(
         line_buf.clear();
         let n = tokio::select! {
             _ = shutdown.cancelled() => break,
-            r = reader.read_until(b'\n', &mut line_buf) => match r {
+            r = read_local_frame(&mut reader, &mut line_buf) => match r {
                 Ok(n) => n,
                 Err(e) => {
                     debug!(%conn_id, error = %e, "connection read error");
@@ -616,7 +730,7 @@ async fn handle_connection(
             continue;
         }
 
-        if is_process_jobs_client_op(&op) && !jobs_authorized {
+        if is_process_jobs_client_op(&op) && !ingress.owner_authority() {
             send_err(
                 &out_tx,
                 id,
@@ -630,7 +744,7 @@ async fn handle_connection(
 
         // Bind role on first frame.
         if matches!(role, ConnRole::Unbound) {
-            if op == "hello" {
+            if ingress.allows_harness() && op == "hello" {
                 let parsed: Result<HelloRequest, _> = serde_json::from_value(payload);
                 match parsed {
                     Ok(req) => {
@@ -665,7 +779,7 @@ async fn handle_connection(
                     }
                 }
                 continue;
-            } else if op == "warm.ready" {
+            } else if ingress.allows_harness() && op == "warm.ready" {
                 #[derive(serde::Deserialize)]
                 struct WarmReadyRequest {
                     template: String,
@@ -719,7 +833,7 @@ async fn handle_connection(
                 let assigned = tokio::select! {
                     res = assign_rx => res,
                     _ = shutdown.cancelled() => break,
-                    read_res = reader.read_until(b'\n', &mut line_buf) => {
+                    read_res = read_local_frame(&mut reader, &mut line_buf) => {
                         debug!(%conn_id, template = %req.template, ?read_res, "warm standby connection closed while idle");
                         break;
                     }
@@ -739,7 +853,7 @@ async fn handle_connection(
                     }
                     Err(_) => break,
                 }
-            } else if !harness_only && is_client_op(&op) {
+            } else if ingress.allows_client() && is_client_op(&op) {
                 role = ConnRole::Client;
             } else {
                 send_err(
@@ -755,7 +869,7 @@ async fn handle_connection(
         }
 
         if op == inference_reverse::REGISTER {
-            if !jobs_authorized || !matches!(role, ConnRole::Client) || inference_owner {
+            if !ingress.owner_authority() || !matches!(role, ConnRole::Client) || inference_owner {
                 send_err(
                     &out_tx,
                     id,
