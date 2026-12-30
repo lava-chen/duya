@@ -67,10 +67,18 @@ try {
         throw 'Windows Serve did not fail closed before creating state.'
       }
     } finally { $serve.Dispose() }
+    Write-Host 'PASS: installed daemon rejected product Serve without creating state.'
     $uninstaller = Join-Path $install 'Uninstall DUYA.exe'
     if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Missing NSIS uninstaller.' }
-    Invoke-OwnedInstaller -Path $uninstaller -Arguments '/S'
-    if (Test-Path -LiteralPath $exe) { throw 'NSIS uninstaller did not remove Desktop.' }
+    # NSIS otherwise spawns a temporary uninstaller and exits before removal.
+    # Copy it ourselves, outside the install root, and use the documented
+    # last / unquoted _?= parameter so the owned process is the real uninstaller.
+    $ownedUninstaller = Join-Path $root 'owned-uninstaller.exe'
+    Copy-Item -LiteralPath $uninstaller -Destination $ownedUninstaller
+    Invoke-OwnedInstaller -Path $ownedUninstaller -Arguments "/S _?=$install"
+    if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath (Join-Path $resources 'app.asar'))) {
+      throw 'NSIS uninstaller did not remove Desktop.'
+    }
     Write-Host 'PASS: packaging-only (install, integrity, diagnostic IPC, expected refusal, uninstall); NOT a product acceptance or release.'
     return
   }
@@ -78,8 +86,18 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Installed Desktop/embedded Kernel launch failed.' }
   & node (Join-Path $PSScriptRoot 'smoke-windows-coding.mjs') $exe
   if ($LASTEXITCODE -ne 0) { throw 'Installed Desktop Coding/recovery probe failed.' }
+} catch {
+  # Keep the primary error visible even if Windows locks delay test cleanup.
+  Write-Host "Primary NSIS verification error: $_"
+  throw
 } finally {
-  if (Test-Path -LiteralPath $root) {
-    Remove-Item -LiteralPath $root -Recurse -Force
+  $cleanupDeadline = [DateTime]::UtcNow.AddSeconds(15)
+  while (Test-Path -LiteralPath $root) {
+    try {
+      Remove-Item -LiteralPath $root -Recurse -Force
+    } catch {
+      if ([DateTime]::UtcNow -ge $cleanupDeadline) { throw }
+      Start-Sleep -Milliseconds 250
+    }
   }
 }
