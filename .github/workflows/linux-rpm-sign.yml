@@ -19,6 +19,11 @@ on:
         description: 'Approved ZIP SHA256 (without sha256: prefix)'
         required: true
         type: string
+      verify_only:
+        description: Validate real CI input without opening signing environment
+        required: true
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -60,7 +65,7 @@ jobs:
 
   sign:
     needs: preflight
-    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/master'
+    if: github.repository == 'lava-chen/duya' && github.ref == 'refs/heads/master' && inputs.verify_only == false
     runs-on: ubuntu-24.04
     environment: linux-release-signing
     container:

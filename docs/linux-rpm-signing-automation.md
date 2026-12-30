@@ -42,6 +42,8 @@ a GitHub Release.
    The exact name must be `linux-rpm-candidate-FULL_SOURCE_SHA`.
 3. Dispatch **Linux RPM signing candidate** from master with the run ID,
    source SHA, exact artifact ID and full ZIP digest (no `sha256:` prefix).
+   The safe default is `verify_only=true` (no signing environment); set it to
+   `false` for an approved NEW release that should request signing.
    The first job validates all metadata and candidate files without key
    access. Inspect that preflight and only approve the protected environment
    job if the exact candidate is intended for signing.
