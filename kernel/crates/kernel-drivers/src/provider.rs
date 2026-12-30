@@ -29,6 +29,8 @@ use duya_protocol::{MAX_FRAME_BYTES, PushEvent, UsageTotals, WireFrame};
 #[cfg(unix)]
 use crate::model_service_routes::{Admission, ColdLoad};
 use crate::model_service_routes::ModelServiceRoutes;
+#[cfg(windows)]
+use crate::model_service_routes::WindowsDirectModelSnapshot;
 use crate::{DispatchContext, DriverOutcome};
 
 /// Callback invoked for `ProviderEndpoint::CurrentConnection` reverse-RPC calls.
@@ -106,9 +108,18 @@ impl UdsConnPool {
     }
 }
 
+#[cfg(windows)]
+#[derive(Clone)]
+struct WindowsHostModel {
+    descriptor: ResourceDescriptor,
+    invoke: ReverseInvokeFn,
+}
+
 #[derive(Default)]
 pub struct ProviderRegistry {
     providers: RwLock<HashMap<String, MountedProvider>>,
+    #[cfg(windows)]
+    windows_host_models: RwLock<HashMap<String, WindowsHostModel>>,
     #[cfg(unix)]
     uds_pool: UdsConnPool,
     pub model_services: ModelServiceRoutes,
@@ -127,7 +138,44 @@ impl ProviderRegistry {
     }
 
     pub async fn count(&self) -> usize {
-        self.providers.read().await.len()
+        #[cfg(windows)]
+        {
+            self.providers.read().await.len() + self.windows_host_models.read().await.len()
+        }
+        #[cfg(not(windows))]
+        {
+            self.providers.read().await.len()
+        }
+    }
+
+    /// Trusted Rust host-only registration; never reachable from a wire
+    /// provider registration. Snapshot must come from the verified state
+    /// lease, and callback must re-verify signed package provenance before
+    /// launch. No generic endpoint, prefix, alternate action or overwrite.
+    #[cfg(windows)]
+    pub async fn install_host_windows_model(
+        &self,
+        snapshot: &WindowsDirectModelSnapshot,
+        invoke: ReverseInvokeFn,
+    ) -> Result<(), KernelError> {
+        let resource = snapshot.resource().to_string();
+        let descriptor = ResourceDescriptor {
+            resource: resource.clone(),
+            action: "complete".into(),
+            description: Some("Host-owned verified Windows model completion".into()),
+            args_schema: serde_json::json!({"type":"object"}),
+            result_schema: None,
+            // A paid remote call with a lost receipt must not be retried
+            // automatically. Keep an unresolved effect if transport fails.
+            side_effect: true,
+            fast_path: false,
+        };
+        let mut models = self.windows_host_models.write().await;
+        if models.contains_key(&resource) {
+            return Err(KernelError::new(KernelErrorCode::ProviderConflict, "exact Windows model is already installed"));
+        }
+        models.insert(resource, WindowsHostModel { descriptor, invoke });
+        Ok(())
     }
 
     /// Registers a provider prefix under `/models/` or `/ext/` (no overlapping prefixes).
@@ -272,6 +320,10 @@ impl ProviderRegistry {
     }
 
     pub async fn has_provider_for(&self, resource: &str) -> bool {
+        #[cfg(windows)]
+        if self.windows_host_models.read().await.contains_key(resource) {
+            return true;
+        }
         self.find_provider(resource).await.is_some()
     }
 
@@ -280,6 +332,10 @@ impl ProviderRegistry {
         resource: &str,
         action: &str,
     ) -> Option<ResourceDescriptor> {
+        #[cfg(windows)]
+        if let Some(model) = self.windows_host_models.read().await.get(resource) {
+            return (action == "complete").then(|| model.descriptor.clone());
+        }
         let p = self.find_provider(resource).await?;
         p.descriptors
             .into_iter()
@@ -292,6 +348,9 @@ impl ProviderRegistry {
         for p in map.values() {
             out.extend(p.descriptors.clone());
         }
+        drop(map);
+        #[cfg(windows)]
+        out.extend(self.windows_host_models.read().await.values().map(|model| model.descriptor.clone()));
         out
     }
 
@@ -396,7 +455,26 @@ impl ProviderRegistry {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub async fn invoke(
+        &self,
+        resource: &str,
+        action: &str,
+        args: JsonValue,
+        ctx: DispatchContext,
+    ) -> Result<DriverOutcome, KernelError> {
+        if ctx.actor_epoch.is_none_or(|epoch| epoch == 0) || action != "complete" || !ctx.side_effect {
+            return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "verified Windows model requires exact actor lease and effect ledger"));
+        }
+        if ctx.cancel.is_cancelled() {
+            return Err(KernelError::new(KernelErrorCode::Cancelled, "Windows model actor revoked"));
+        }
+        let model = self.windows_host_models.read().await.get(resource).cloned()
+            .ok_or_else(provider_transport_unavailable)?;
+        (model.invoke)(resource.to_string(), action.to_string(), args, ctx).await
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub async fn invoke(
         &self,
         _resource: &str,

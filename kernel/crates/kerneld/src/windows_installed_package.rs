@@ -143,8 +143,11 @@ impl<'a> VerifiedProviderPackage<'a> {
     /// may substitute an executable, Node binary, worker or environment.
     pub(crate) fn launch(self) -> io::Result<VerifiedProviderBridge<'a>> {
         let mut command = Command::new(&self.bridge_path);
-        command.arg(&self.node_path).arg(&self.worker_path).env_clear()
-            .stdout(Stdio::null()).stderr(Stdio::null());
+        command.arg(&self.node_path).arg(&self.worker_path).env_clear().stdout(Stdio::null());
+        #[cfg(test)]
+        command.stderr(Stdio::inherit()); // test-only native path diagnostics, fixture credentials
+        #[cfg(not(test))]
+        command.stderr(Stdio::null()); // never relay model-worker stderr in product
         for (key, value) in std::env::vars_os() {
             if matches!(key.to_string_lossy().to_ascii_lowercase().as_str(),
                 "systemroot" | "windir" | "temp" | "tmp" | "userprofile" | "localappdata" | "appdata") {
@@ -165,5 +168,119 @@ pub(crate) struct VerifiedProviderBridge<'a> {
 impl VerifiedProviderBridge<'_> {
     pub(crate) fn bridge(&mut self) -> &mut TrustedBridge {
         &mut self.bridge
+    }
+}
+
+/// Install an exact private model descriptor only from the retained publisher
+/// proof and the selected verified state snapshot. Generic provider protocol
+/// registration remains closed on Windows. A fresh proof is checked for each
+/// generation, then retained through model transport and process teardown.
+pub(crate) async fn install_verified_model(
+    registry: &kernel_drivers::ProviderRegistry,
+    package: std::sync::Arc<InstalledProviderRoot>,
+    build_commit: &str,
+    approved: Vec<PublisherFingerprint>,
+    snapshot: std::sync::Arc<kernel_drivers::model_service_routes::WindowsDirectModelSnapshot>,
+) -> Result<(), duya_protocol::KernelError> {
+    use duya_protocol::{KernelError, KernelErrorCode};
+    package.verify_signed(Some(build_commit), &approved).map_err(|_| KernelError::new(
+        KernelErrorCode::CapabilityDenied, "Windows model package publisher or byte proof failed",
+    ))?;
+    let commit = build_commit.to_string();
+    let bound = snapshot.clone();
+    let invoke: kernel_drivers::ReverseInvokeFn = std::sync::Arc::new(move |resource, action, args, ctx| {
+        let package = package.clone();
+        let commit = commit.clone();
+        let approved = approved.clone();
+        let snapshot = bound.clone();
+        Box::pin(async move {
+            if resource != snapshot.resource() || action != "complete" || ctx.actor_epoch.is_none() {
+                return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "Windows model binding mismatch"));
+            }
+            // Hashing and Authenticode verification may block. Keep both the
+            // proof and the child in this dedicated blocking worker; native
+            // IO remains on the existing async runtime.
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                if ctx.cancel.is_cancelled() {
+                    return Err(KernelError::new(KernelErrorCode::Cancelled, "Windows model actor revoked"));
+                }
+                let proof = package.verify_signed(Some(&commit), &approved).map_err(|_| KernelError::new(
+                    KernelErrorCode::CapabilityDenied, "Windows model package publisher or byte proof failed",
+                ))?;
+                let mut generation = proof.launch().map_err(|_| KernelError::new(
+                    KernelErrorCode::DriverError, "verified Windows model worker could not start",
+                ))?;
+                runtime.block_on(invoke_private_model(generation.bridge(), &snapshot, args, ctx))
+            }).await.map_err(|_| KernelError::new(KernelErrorCode::EffectUnknown, "Windows model generation stopped without receipt"))?
+        })
+    });
+    registry.install_host_windows_model(&snapshot, invoke).await
+}
+
+async fn invoke_private_model(
+    bridge: &mut TrustedBridge,
+    snapshot: &kernel_drivers::model_service_routes::WindowsDirectModelSnapshot,
+    args: duya_protocol::JsonValue,
+    ctx: kernel_drivers::DispatchContext,
+) -> Result<kernel_drivers::DriverOutcome, duya_protocol::KernelError> {
+    use duya_protocol::{KernelError, KernelErrorCode, UsageTotals, WireFrame};
+    use kernel_local_ipc::windows::{LocalRequestError, request_frame_from_child, request_model_stream_from_child};
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let epoch = ctx.actor_epoch.ok_or_else(|| KernelError::new(
+        KernelErrorCode::CapabilityDenied, "Windows model actor epoch not verified",
+    ))?;
+    let deadline = Instant::now() + Duration::from_millis(ctx.timeout_ms.unwrap_or(120_000).clamp(1, 120_000));
+    let configure = snapshot.configure_call("configure").map_err(|_| KernelError::new(
+        KernelErrorCode::CapabilityDenied, "invalid Windows model snapshot",
+    ))?;
+    let call = WireFrame::Call {
+        id: ctx.call_id.clone(), epoch: Some(epoch), op: "provider.invoke".into(),
+        payload: serde_json::json!({
+            "actor_id": ctx.actor_id, "resource": snapshot.resource(), "action": "complete",
+            "required_model_endpoint": snapshot.endpoint(), "stream": ctx.stream, "args": args,
+        }),
+    };
+    let cancel = ctx.cancel.clone();
+    let future = async {
+        let (suffix, child) = bridge.connection_parts();
+        let ready = request_frame_from_child(suffix, child, &configure, deadline).await.map_err(|_| KernelError::new(
+            KernelErrorCode::DriverError, "Windows model configure receipt missing",
+        ))?;
+        if !matches!(ready, WireFrame::Reply { ok:true, result:Some(result), .. }
+            if result["protocol_version"]==2 && result["resource"]==snapshot.resource()) {
+            return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "Windows model configure mismatch"));
+        }
+        let (suffix, child) = bridge.connection_parts();
+        let receipt = request_model_stream_from_child(suffix, child, &call, deadline, |_sequence,data| {
+            if cancel.is_cancelled() { return Err(io::Error::other("model lease revoked")); }
+            if let Some(tx) = &ctx.delta_tx {
+                tx.send(data).map_err(|_| io::Error::other("model consumer closed"))?;
+            }
+            Ok(())
+        }).await.map_err(|err| match err {
+            LocalRequestError::NotSent(_) => KernelError::new(KernelErrorCode::DriverError, "Windows model invocation was not sent"),
+            LocalRequestError::ReceiptUnknown(_) => KernelError::new(KernelErrorCode::EffectUnknown, "Windows model invocation receipt unknown"),
+        })?;
+        match receipt {
+            WireFrame::Reply { ok:true, result:Some(result), .. } => {
+                let output = result.get("output").cloned().ok_or_else(|| KernelError::new(
+                    KernelErrorCode::EffectUnknown, "Windows model receipt is missing output",
+                ))?;
+                let usage: UsageTotals = serde_json::from_value(result["usage"].clone()).map_err(|_| KernelError::new(
+                    KernelErrorCode::EffectUnknown, "Windows model receipt is missing usage",
+                ))?;
+                Ok(kernel_drivers::DriverOutcome { output, usage, read_bytes: 0 })
+            }
+            WireFrame::Reply { ok:false, error:Some(error), .. } => Err(error),
+            _ => Err(KernelError::new(KernelErrorCode::EffectUnknown, "Windows model terminal receipt invalid")),
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => Err(KernelError::new(KernelErrorCode::Cancelled, "Windows model actor revoked")),
+        result = future => result,
     }
 }

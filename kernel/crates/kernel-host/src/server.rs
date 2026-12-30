@@ -592,7 +592,7 @@ async fn handle_connection(
     } else {
         LocalIngress::Peer
     };
-    handle_local_stream(host, stream, shutdown, ingress, None).await;
+    handle_local_stream(host, stream, shutdown, ingress, None, None).await;
 }
 
 /// Only a capability returned by the process-bound native pipe acceptor can
@@ -619,6 +619,7 @@ pub async fn run_verified_windows_owner_stream(
         connection_shutdown.clone(),
         LocalIngress::VerifiedWindowsOwner,
         None,
+        None,
     )
     .await;
     connection_shutdown.cancel();
@@ -632,11 +633,45 @@ pub async fn run_verified_windows_owner_stream(
 #[cfg(windows)]
 pub async fn run_windows_owned_harness_preflight(
     host: Arc<KernelHost>,
+    command: tokio::process::Command,
+    actor_id: String,
+    lease_token: String,
+    expected_epoch: LeaseEpoch,
+    shutdown: CancellationToken,
+) -> std::io::Result<std::process::ExitStatus> {
+    run_windows_owned_actor_preflight(host, command, actor_id, lease_token, expected_epoch, shutdown, None).await
+}
+
+/// Diagnostic fixture with one internally installed model resource. The
+/// normal actor grant and durable effect ledger still apply; no file,
+/// process, network, owner or generic provider authority is admitted.
+#[cfg(windows)]
+pub async fn run_windows_owned_model_harness_preflight(
+    host: Arc<KernelHost>,
+    command: tokio::process::Command,
+    actor_id: String,
+    lease_token: String,
+    expected_epoch: LeaseEpoch,
+    shutdown: CancellationToken,
+    resource: String,
+) -> std::io::Result<std::process::ExitStatus> {
+    if !resource.starts_with("/models/")
+        || host.drivers.providers.find_descriptor(&resource, "complete").await.is_none()
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no exact host-owned Windows model"));
+    }
+    run_windows_owned_actor_preflight(host, command, actor_id, lease_token, expected_epoch, shutdown, Some(resource)).await
+}
+
+#[cfg(windows)]
+async fn run_windows_owned_actor_preflight(
+    host: Arc<KernelHost>,
     mut command: tokio::process::Command,
     actor_id: String,
     lease_token: String,
     expected_epoch: LeaseEpoch,
     shutdown: CancellationToken,
+    bound_model: Option<String>,
 ) -> std::io::Result<std::process::ExitStatus> {
     use std::process::Stdio;
     use std::time::Duration;
@@ -685,6 +720,7 @@ pub async fn run_windows_owned_harness_preflight(
         connection_shutdown.clone(),
         LocalIngress::VerifiedWindowsHarness,
         Some((actor_id, expected_epoch)),
+        bound_model,
     ));
     let status = tokio::select! {
         biased;
@@ -718,6 +754,7 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
     shutdown: CancellationToken,
     ingress: LocalIngress,
     bound_actor: Option<(String, LeaseEpoch)>,
+    _bound_model: Option<String>,
 ) {
     let conn_id = format!("conn_{}", Ulid::new());
     let (read_half, mut write_half) = tokio::io::split(stream);
@@ -839,10 +876,21 @@ async fn handle_local_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>
 
         #[cfg(windows)]
         if matches!(ingress, LocalIngress::VerifiedWindowsHarness) {
-            // Only the explicit fixture lifecycle is admitted now. Never
-            // attach owner, model, file, process, network or child-spawn
-            // authority to this transport merely because it is local.
-            if !matches!(op.as_str(), "hello" | "heartbeat" | "bootstrap" | "receive" | "commit") {
+            // Only the explicit fixture lifecycle, and one exact model
+            // where the trusted host actually installed it, is admitted.
+            // All normal actor grants and lease checks still apply. No
+            // local connection implies owner/file/process/network authority.
+            let admitted_model_op = _bound_model.as_ref().is_some_and(|resource| {
+                if op == "invoke" {
+                    payload.get("resource").and_then(|v| v.as_str()) == Some(resource.as_str())
+                        && payload.get("action").and_then(|v| v.as_str()) == Some("complete")
+                } else {
+                    matches!(op.as_str(), "cancel_call" | "resources.list")
+                }
+            });
+            if !matches!(op.as_str(), "hello" | "heartbeat" | "bootstrap" | "receive" | "commit")
+                && !admitted_model_op
+            {
                 send_err(&out_tx, id, KernelError::new(
                     KernelErrorCode::CapabilityDenied,
                     "Windows actor transport is limited to diagnostic lifecycle",

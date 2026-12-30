@@ -213,3 +213,20 @@ streams an actual bundled worker call to a controlled loopback SSE endpoint.
 This does not yet mount a model in the real Host registry or prove live model
 API use, third-party Harness sandbox support, or installed Desktop product
 activation. No production publisher pin or credential is configured.
+
+### Internal exact model registry diagnostic
+
+The Windows registry has a separate host-only model map. It installs no
+generic ProviderEndpoint and public Windows provider registration remains
+denied. A verified state snapshot supplies one exact model resource with
+`complete` only; the trusted callback revalidates the signed retained package
+and launches a fresh generation for each dispatch. A verified actor epoch
+must be present, and the paid external call must go through the durable
+effect ledger (caller cannot downgrade side-effect protection). Lost
+terminal receipt is EffectUnknown, with no automatic replay; cancellation
+revokes the native stream and kills its generation. Native fixture actor
+ingress admits just this exact model alongside the lifecycle, and the usual
+actor grant/lease checks still apply. The test drives the actual Harness SDK
+with a denied grantless actor and an allowed exact grant, then verifies
+streamed output, journal and usage against the controlled provider. Product
+Serve, arbitrary third-party Harness sandbox and live model API use remain gated.

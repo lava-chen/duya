@@ -101,6 +101,7 @@ try {
   $signed = Set-AuthenticodeSignature -FilePath $catalog -Certificate $trusted -HashAlgorithm SHA256
   if ($signed.Status -ne 'Valid') { throw "signed package catalog fixture status: $($signed.Status)" }
   $env:DUYA_TEST_SIGNED_PROVIDER_PACKAGE = $package
+  $env:DUYA_TEST_NODE_BIN = (Get-Command node).Source
   cargo test --manifest-path kernel/Cargo.toml --locked --target $TargetTriple -p kerneld --test windows_signed_provider -- --ignored
   if ($LASTEXITCODE -ne 0) { throw "native signed provider package test failed: $LASTEXITCODE" }
 } finally {

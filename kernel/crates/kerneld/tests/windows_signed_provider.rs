@@ -5,18 +5,20 @@
 #[path = "../src/windows_installed_package.rs"]
 mod windows_installed_package;
 
-use std::{path::PathBuf, time::Duration};
-use duya_protocol::{WireFrame, JsonValue};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use duya_protocol::{ActorStatus, BudgetSpec, GrantConstraints, GrantPolicy, GrantSpec, HarnessSpec, JsonValue, SupervisionPolicy};
+use kernel_core::{ClaimLeaseParams, CreateActorParams, KernelStorage, sha256_hex};
+use kernel_drivers::DriverDispatcher;
+use kernel_host::{KernelHost, KernelHostConfig};
+use kernel_storage_sqlite::{SqliteStorage, SqliteStorageConfig};
+use tokio_util::sync::CancellationToken;
 use kernel_drivers::model_service_routes::ModelServiceRoutes;
 use kernel_environment::trusted_config::WindowsStateRoot;
-use kernel_local_ipc::{
-    windows::{request_frame_from_child, request_model_stream_from_child},
-    windows_provider_package::PackageLayout,
-};
+use kernel_local_ipc::windows_provider_package::PackageLayout;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, AsyncBufReadExt, BufReader},
     net::TcpListener,
-    time::{Instant, timeout},
+    time::timeout,
 };
 
 #[tokio::test]
@@ -33,13 +35,14 @@ async fn signed_package_launches_real_bridge_and_exact_direct_profile() {
     for (i, byte) in pin.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&pin_text[i * 2..i * 2 + 2], 16).unwrap();
     }
-    let root = InstalledProviderRoot::acquire(&executable).unwrap();
+    let root = Arc::new(InstalledProviderRoot::acquire(&executable).unwrap());
     assert!(root.verify_signed(Some(commit), &[]).is_err());
     assert!(root.verify_signed(Some(commit), &[[0_u8;32]]).is_err());
     let proof = root.verify_signed(Some(commit), &[pin]).unwrap();
     assert_eq!(proof.layout, PackageLayout::Desktop);
     assert_eq!(proof.publisher, pin);
     assert!(std::fs::OpenOptions::new().write(true).open(&worker).is_err(), "worker replacement must remain excluded");
+    drop(proof);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -96,29 +99,57 @@ max_concurrency = 1
     let state = WindowsStateRoot::acquire(&state_path).unwrap();
     let lease = state.acquire_instance_lease().unwrap();
     let routes = ModelServiceRoutes::load_verified_windows(&lease).unwrap();
-    let snapshot = routes.verified_windows_direct_snapshot(&lease, "/models/exact").unwrap();
-
-    let mut generation = proof.launch().unwrap();
-    let bridge = generation.bridge();
-    let configure = snapshot.configure_call("configure").unwrap();
-    let (suffix, child) = bridge.connection_parts();
-    let reply = request_frame_from_child(suffix, child, &configure, Instant::now()+Duration::from_secs(15)).await.unwrap();
-    assert!(matches!(reply, WireFrame::Reply { ok:true, .. }));
-    let finish = bridge.child_exit_watch().unwrap();
-    let (suffix, child) = bridge.connection_parts();
-    let call=WireFrame::Call { id:"signed-call".into(), epoch:Some(7), op:"provider.invoke".into(),
-        payload:serde_json::json!({"actor_id":"ci-fixture-not-product","resource":snapshot.resource(),"action":"complete",
-            "required_model_endpoint":snapshot.endpoint(),"stream":true,"args":{"prompt":"fixture"}}) };
-    let mut chunks=Vec::new();
-    let reply=request_model_stream_from_child(suffix, child, &call, Instant::now()+Duration::from_secs(20),
-        |sequence,delta| {chunks.push((sequence,delta["text"].as_str().unwrap().to_string()));Ok(())}).await.unwrap();
-    assert_eq!(chunks, vec![(0,"verified".into())]);
-    assert!(matches!(reply, WireFrame::Reply { ok:true, result:Some(result), .. } if result["usage"]["input_tokens"]==3));
-    timeout(Duration::from_secs(15),finish).await.unwrap().unwrap();
-    assert!(child.wait().unwrap().success());
+    let snapshot = Arc::new(routes.verified_windows_direct_snapshot(&lease, "/models/exact").unwrap());
+    let storage = Arc::new(SqliteStorage::open(SqliteStorageConfig::new(&lease.checked_sqlite_path().unwrap())).unwrap());
+    let drivers = Arc::new(DriverDispatcher::default());
+    windows_installed_package::install_verified_model(
+        &drivers.providers, root.clone(), commit, vec![pin], snapshot,
+    ).await.unwrap();
+    assert_eq!(drivers.providers.count().await, 1);
+    assert!(drivers.providers.find_descriptor("/models/other", "complete").await.is_none());
+    assert!(drivers.providers.register("/models/".into(),
+        duya_protocol::ProviderEndpoint::CurrentConnection, vec![],None,None).await.is_err());
+    let host = KernelHost::new(
+        KernelHostConfig::new(state.path().join("unused.sock"),"full"),
+        storage.clone(), drivers,
+    );
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../sdk/typescript/packages/harness-sdk/test/owned-stdio-model-fixture.mjs");
+    let node = std::env::var_os("DUYA_TEST_NODE_BIN").expect("native SDK fixture Node");
+    // Same private narrow transport and actual SDK, but only the second actor
+    // has an exact capability grant. No user-controlled epoch or model path.
+    for (actor, denied) in [("model-denied",true),("model-allowed",false)] {
+        let grants = if denied { vec![] } else { vec![GrantSpec {
+            resource_pattern:"/models/exact".into(), actions:vec!["complete".into()],
+            policy:GrantPolicy::Allow, constraints:GrantConstraints::default(), expires_at_ms:None,
+        }] };
+        let now = KernelHost::now_ms();
+        storage.create_actor(CreateActorParams {
+            actor_id:actor.into(), parent_actor_id:None, root_correlation_id:format!("fixture-{actor}"),
+            harness_spec:HarnessSpec::Template{name:"fixture-model".into()}, mounts:vec![],
+            environment:None, grants, budget:BudgetSpec::default(), supervision:SupervisionPolicy::default(),
+            metadata:serde_json::json!({}), max_consecutive_failures:3, now_ms:now,
+        }).unwrap();
+        let token = format!("fixture-only-{}", ulid::Ulid::new());
+        let claim = storage.claim_lease(ClaimLeaseParams {
+            actor_id:actor.into(), lease_token_hash:sha256_hex(token.as_bytes()), ttl_ms:25_000, now_ms:now,
+        }).unwrap();
+        let mut command = tokio::process::Command::new(&node);
+        command.arg(&script).env("DUYA_TEST_MODEL_DENIED", if denied {"1"} else {"0"});
+        let status=timeout(Duration::from_secs(60), kernel_host::server::run_windows_owned_model_harness_preflight(
+            host.clone(),command,actor.into(),token,claim.epoch,CancellationToken::new(),"/models/exact".into(),
+        )).await.unwrap().unwrap();
+        assert!(status.success());
+        let actor_record=storage.get_actor(actor).unwrap().unwrap();
+        assert_eq!(actor_record.status,ActorStatus::Terminated);
+        assert_eq!(actor_record.latest_cp_seq,1);
+        let journal=storage.read_journal(actor,0,false).unwrap();
+        assert!(journal.iter().any(|event|event.event_type==if denied {"fixture.model_denied"} else {"fixture.model"}));
+        if !denied { assert_eq!(actor_record.usage.input_tokens,3); }
+    }
     serving.await.unwrap();
-    assert!(std::fs::OpenOptions::new().write(true).open(&worker).is_err());
-    drop(generation);
+    drop(host);
+    drop(storage);
     // A post-launch modification must invalidate the pinned signed byte tuple.
     std::fs::write(&worker, b"changed worker").unwrap();
     assert!(root.verify_signed(Some(commit), &[pin]).is_err());
