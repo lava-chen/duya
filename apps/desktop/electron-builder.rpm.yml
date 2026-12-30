@@ -17,6 +17,10 @@ linux:
 rpm:
   packageName: duya-desktop-new
   artifactName: DUYA-${version}-${arch}.rpm
+  afterInstall: resources/packaging/rpm-after-install.sh
+  afterRemove: resources/packaging/rpm-after-remove.sh
   fpm:
     - --rpm-rpmbuild-define
     - _build_id_links none
+    - --rpm-posttrans
+    - resources/packaging/rpm-posttrans.sh
