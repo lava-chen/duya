@@ -2,7 +2,7 @@
 // consumer, simulated native consent dialogs and controlled direct provider.
 // Never a commercial signature, public release, or external API claim.
 import assert from "node:assert/strict";
-import {mkdtemp,rm} from "node:fs/promises";
+import {mkdtemp,rm,lstat} from "node:fs/promises";
 import path from "node:path";
 import {createServer} from "node:http";
 import {once} from "node:events";
@@ -12,6 +12,9 @@ import {finishReleaseSmoke} from "./release-smoke-teardown.mjs";
 assert.equal(process.platform,"win32");
 assert.equal(process.env.RUNNER_ENVIRONMENT,"github-hosted");assert.equal(process.env.GITHUB_ACTIONS,"true");
 assert.ok(process.env.DUYA_TEST_OWNER_SIGNED_PIN);assert.ok(process.env.DUYA_TEST_SCOPED_CONSUMER);
+const productShape=process.env.DUYA_TEST_PRODUCT_SHAPE==="1";
+const productState=path.join(process.env.LOCALAPPDATA,"Duya-Scoped-Kernel");
+if(productShape)await assert.rejects(lstat(productState),{code:"ENOENT"});
 const consumer=process.env.DUYA_TEST_SCOPED_CONSUMER;
 const root=await mkdtemp(path.join(process.env.LOCALAPPDATA,"duya-scoped-workbench-"));
 let app,window,failure,requests=0;
@@ -33,13 +36,14 @@ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const endpoint=`http://127.0.0.1:${server.address().port}/v1`;
 async function open(){
   const env={...process.env};delete env.DUYA_KERNEL_BIN;delete env.DUYA_KERNEL_WS_URL;
+  if(productShape)delete env.DUYA_TEST_OWNER_SIGNED_PIN; // compile-time pin only, fixture env not available to Main
   app=await _electron.launch({executablePath:path.resolve(process.argv[2]),args:[`--user-data-dir=${path.join(root,"profile")}`,"--lang=en-US"],env,timeout:30000});
   window=await app.firstWindow();
   await expect(window.locator("[data-duya-shell]")).toHaveAttribute("data-active-plugin","windows-scoped-harness",{timeout:30000});
   await expect(window.getByTestId("win-install")).toBeEnabled({timeout:45000});
 }
 async function close(){
-  await finishReleaseSmoke({app,removeProfile:async()=>{}});app=undefined;window=undefined;
+  await finishReleaseSmoke({app,removeProfile:async()=>{},timeoutMs:28000});app=undefined;window=undefined;
 }
 async function crashElectron(){
   // Force-kill only this isolated installed Electron instance; leave the
@@ -79,6 +83,7 @@ async function send(text,result){
 }
 try{
   await open();
+  if(productShape)assert.equal((await lstat(productState)).isDirectory(),true);
   await install("echo",false);await install("echo",true);
   await window.getByTestId("win-create").click();
   await send("first independent turn","echo 1: first independent turn");
@@ -117,7 +122,7 @@ try{
   await expect(window.getByTestId("win-actor-status")).toContainText("PARKED",{timeout:30000});
   if(providerError)throw providerError;assert.equal(requests,1);
   const history=await app.evaluate(()=>globalThis.__duyaScopedDialogHistory);
-  assert(history.some(item=>item.title==="Allow model access?"&&item.message.includes("fixture-model")));
+  assert(history.some(item=>item.title==="Allow model access?"&&item.message.includes("fixture-model")&&item.detail.includes(endpoint)));
   // Disable exact receipt and retain old history across a second restart.
   await setDialog(path.join(consumer,"artifact-echo"),1);
   const echoCard=window.getByTestId("win-artifact-example.scoped-echo").locator("..");
@@ -138,7 +143,7 @@ try{
   assert.equal(requests,1,"reopen may not replay completed model effects");
   console.log("PASS: actual installed scoped UI, native review cancel/approval, independent candidate SDK consumer, LPAC parked checkpoint/restart/resume, controlled direct model separate approval, disable, forced Electron exit and persisted history without replay.");
 }catch(error){failure=error;}
-try{await finishReleaseSmoke({app,removeProfile:()=>rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:100})});}
+try{await finishReleaseSmoke({app,removeProfile:()=>rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:100}),timeoutMs:28000});}
 catch(error){if(failure)failure=new AggregateError([failure,error]);else failure=error;}
 server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
 if(failure)throw failure;

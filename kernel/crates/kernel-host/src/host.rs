@@ -184,8 +184,9 @@ impl WindowsLaunchGate {
         start()
     }
     fn revoke(&self){
-        if let Ok(mut revoked)=self.revoked.lock(){*revoked=true;}
+        // Fence the suspended-launch check even when launch holds the mutex.
         self.stop.cancel();
+        if let Ok(mut revoked)=self.revoked.lock(){*revoked=true;}
     }
 }
 pub struct KernelHost {
@@ -204,6 +205,8 @@ pub struct KernelHost {
     windows_artifact_gates: DashMap<String, Arc<WindowsLaunchGate>>,
     #[cfg(windows)]
     windows_generation_stop: CancellationToken,
+    #[cfg(windows)]
+    windows_claim_barrier: tokio::sync::Mutex<()>,
     #[cfg(windows)]
     windows_lpac_slot: Arc<tokio::sync::Mutex<()>>,
     background_processes: DashMap<String, BackgroundProcess>,
@@ -258,6 +261,8 @@ impl KernelHost {
             windows_artifact_gates: DashMap::new(),
             #[cfg(windows)]
             windows_generation_stop: CancellationToken::new(),
+            #[cfg(windows)]
+            windows_claim_barrier: tokio::sync::Mutex::new(()),
             #[cfg(windows)]
             windows_lpac_slot: Arc::new(tokio::sync::Mutex::new(())),
             background_processes: DashMap::new(),
@@ -1063,7 +1068,7 @@ impl KernelHost {
         let id=approval.preview().id.clone();
         self.admit_windows_actor(actor_id,model_resource,WindowsActorLaunch::Lpac{stage,broker,approval:Some(approval)}).await?;
         if self.windows_revoked_harnesses.contains(&id){
-            self.revoke_windows_scoped_harness(&id);
+            self.revoke_windows_scoped_harness(&id).await;
             return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows Harness revoked during admission"));
         }
         Ok(())
@@ -1072,10 +1077,14 @@ impl KernelHost {
     /// Native owner must revoke before persisting disable and await actual
     /// generation exit separately before claiming the process stopped.
     #[cfg(windows)]
-    pub fn revoke_windows_scoped_harness(&self,id:&str)->Vec<String>{
+    pub async fn revoke_windows_scoped_harness(&self,id:&str)->Vec<String>{
         self.windows_revoked_harnesses.insert(id.to_string());
         let gate=self.windows_artifact_gates.entry(id.to_string()).or_insert_with(||Arc::new(WindowsLaunchGate::new(&self.windows_generation_stop))).clone();
         gate.revoke();
+        // Prevent a tick already preparing a lease from becoming invisible
+        // to the exact revocation receipt. It has either published tracking
+        // before this lock or sees the cancelled gate before claiming.
+        let _claims=self.windows_claim_barrier.lock().await;
         let admissions:Vec<_>=self.windows_admitted_actors.iter().filter_map(|entry|match &entry.launch{
             WindowsActorLaunch::Lpac{approval:Some(approval),..} if approval.preview().id==id=>Some((entry.key().clone(),entry.gate.clone())),
             _=>None,
@@ -1140,7 +1149,7 @@ impl KernelHost {
             return Err(KernelError::new(KernelErrorCode::ResourceNotFound,"Windows exact model not installed"));
         }
         use dashmap::mapref::entry::Entry;
-        if self.windows_generation_stop.is_cancelled(){return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows owner generation revoked"));}
+        if self.windows_generation_stop.is_cancelled()||admission.gate.stop.is_cancelled(){return Err(KernelError::new(KernelErrorCode::CapabilityDenied,"Windows owner generation revoked"));}
         match self.windows_admitted_actors.entry(actor_id.to_string()){
             Entry::Occupied(_)=>Err(KernelError::new(KernelErrorCode::ProviderConflict,"Windows actor already admitted")),
             Entry::Vacant(entry)=>{entry.insert(admission);Ok(())}
@@ -1152,6 +1161,7 @@ impl KernelHost {
     #[cfg(windows)]
     pub fn try_wake_actor<'a>(self:&'a Arc<Self>,actor_id:&'a str)->std::pin::Pin<Box<dyn std::future::Future<Output=()>+Send+'a>>{
         Box::pin(async move {
+        let claims=self.windows_claim_barrier.lock().await;
         if self.windows_generation_stop.is_cancelled()||self.active.contains_key(actor_id)||self.actor_processes.contains_key(actor_id){return;}
         let Some(admission)=self.windows_admitted_actors.get(actor_id).map(|v|v.value().clone()) else{return};
         let lpac_slot=if matches!(&admission.launch,WindowsActorLaunch::Lpac{..}){
@@ -1164,12 +1174,14 @@ impl KernelHost {
             let proof=approval.clone();
             if !tokio::task::spawn_blocking(move||proof.verify_enabled().is_ok()).await.unwrap_or(false){return;}
         }
+        if admission.gate.stop.is_cancelled(){return;}
         let token=format!("lt_{}_{}",Ulid::new(),Ulid::new());
         let hash=sha256_hex(token.as_bytes());let aid=actor_id.to_string();let ttl_ms=self.config.lease_ttl_ms;let now=Self::now_ms();
         let Ok(Ok(claim))=self.run_db(move|s|s.claim_lease(ClaimLeaseParams{actor_id:aid,lease_token_hash:hash,ttl_ms,now_ms:now})).await else{return};
         self.publish_new_journal_events(actor_id);
         let stop=admission.gate.stop.child_token();
         self.actor_processes.insert(actor_id.to_string(),(claim.epoch,stop.clone()));
+        drop(claims);
         #[cfg(feature="windows-runtime-fixture")]
         if std::env::var("DUYA_TEST_SCOPED_PAUSE_PHASE").as_deref()==Ok("claim"){
             if let Some(marker)=std::env::var_os("DUYA_TEST_SCOPED_PAUSE_MARKER"){

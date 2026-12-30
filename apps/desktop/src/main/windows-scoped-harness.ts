@@ -9,27 +9,33 @@ import {connectOwnedStdioPreflight,type KernelClient} from "@duya-ai/client-sdk"
 import type {ActorRecord,JournalEvent,JsonValue} from "@duya-ai/protocol";
 import type {WindowsScopedArtifact,WindowsScopedModel,WindowsScopedSnapshot} from "../shared/ipc-contract";
 type Owner=Electron.WebFrameMain;
-type SessionReview={token:string;artifact:WindowsScopedArtifact;model:WindowsScopedModel|null};
+type SessionReview={token:string;artifact:WindowsScopedArtifact;model:(WindowsScopedModel & {endpoint:string})|null};
 type Bound={owner:Owner;client:KernelClient;child:ChildProcessWithoutNullStreams;watch?:Awaited<ReturnType<KernelClient["journal"]["watch"]>>;watchActor?:string};
 const identifier=(value:unknown):value is string=>typeof value==="string"&&/^[a-zA-Z0-9_.:-]{1,128}$/.test(value);
 const label=(value:string)=>value.replace(/[\p{Cc}\p{Cf}]/gu," ").slice(0,240);
 const deny=(message:string)=>new Error(message);
 export function createWindowsScopedHarness(options:{current:()=>BrowserWindow|undefined;resources:string;state:string;fixture:boolean;emit:(actorId:string,event:JournalEvent)=>void}){
   let active:Bound|undefined,pending:{owner:Owner;child:ChildProcessWithoutNullStreams}|undefined;
-  let operation=false;
+  let operation=false, closing:Promise<void>|undefined, closeFailed=false;
   const live=(owner:Owner)=>{const win=options.current();return win&&!win.isDestroyed()&&win.webContents.mainFrame===owner?win:undefined;};
-  async function close(){
+  // Native child: scheduler join <=8s + tracked Actor exit <=8s;
+  // relay waits <=20s; Main allows 25s and blocks another generation.
+  function close():Promise<void>{
+    if(closing)return closing;
     const owned=active,starting=pending;active=undefined;pending=undefined;
-    if(starting)starting.child.kill();
-    if(!owned)return;
-    const exiting=owned.child.exitCode!==null?Promise.resolve([owned.child.exitCode]):once(owned.child,"exit");
-    owned.client.close();
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{
-      const result=await Promise.race([exiting,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),10000);timer.unref();})]);
-      if(!result){owned.child.kill();throw deny("Native Windows owner exit was not confirmed");}
-      if(Array.isArray(result)&&result[0]!==0)throw deny("Native Windows owner exited without clean receipt");
-    }finally{if(timer)clearTimeout(timer);}
+    const child=owned?.child??starting?.child;if(!child)return Promise.resolve();
+    const task=(async()=>{
+      const exiting=child.exitCode!==null||child.signalCode!==null?Promise.resolve([child.exitCode,child.signalCode]):once(child,"exit");
+      if(owned)owned.client.close();else child.kill();
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        const result=await Promise.race([exiting,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),25000);timer.unref();})]);
+        if(!result){child.kill();throw deny("Native Windows owner exit was not confirmed; restart Desktop before reuse");}
+        if(owned&&Array.isArray(result)&&result[0]!==0)throw deny("Native Windows owner exited without clean receipt; restart Desktop before reuse");
+      }finally{if(timer)clearTimeout(timer);}
+    })();closing=task;
+    void task.then(()=>{if(closing===task)closing=undefined;},()=>{closeFailed=true;if(closing===task)closing=undefined;});
+    return task;
   }
   function ownerChanged(owner:Owner){if(active?.owner===owner||pending?.owner===owner)void close().catch(()=>{});}
   function verifiedImage(){
@@ -44,6 +50,7 @@ export function createWindowsScopedHarness(options:{current:()=>BrowserWindow|un
   }
   async function ensure(owner:Owner):Promise<Bound>{
     if(!live(owner))throw deny("Windows Harness owner window no longer current");
+    if(closing||closeFailed)throw deny(closeFailed?"Native Windows owner outcome unknown; restart Desktop before reuse":"Native Windows owner generation is still closing");
     if(active?.owner===owner)return active;
     if(active||pending)throw deny("Native Windows owner generation already pending");
     const keep=new Set(["systemroot","windir","temp","tmp","localappdata","appdata","userprofile","homedrive","homepath","programdata","systemdrive"]);
@@ -57,8 +64,8 @@ export function createWindowsScopedHarness(options:{current:()=>BrowserWindow|un
       if(pending!==launch||!live(owner)||health.protocol_version!=="1"||health.sandbox_backend!=="lpac-registryRead"||
         health.capabilities.length!==1||health.capabilities[0]!=="windows.scoped-harness.v1"){client.close();throw deny("Signed native Windows scoped runtime did not admit this owner");}
       pending=undefined;const bound={owner,client,child};active=bound;
-      child.once("exit",()=>{if(active===bound)active=undefined;});return bound;
-    }catch(error){if(pending===launch)pending=undefined;child.kill();throw error;}
+      child.once("exit",()=>{if(active===bound){active=undefined;closeFailed=true;}});return bound;
+    }catch(error){if(pending===launch)await close().catch(()=>{});throw error;}
   }
   async function call<T>(bound:Bound,op:string,payload:JsonValue):Promise<T>{
     if(active!==bound||!live(bound.owner))throw deny("Windows owner generation revoked");
@@ -81,7 +88,7 @@ export function createWindowsScopedHarness(options:{current:()=>BrowserWindow|un
     if(!review.artifact.requestsDefaultModel)throw deny("This Harness did not request model access");
     const win=live(bound.owner);if(!win)throw deny("Owner changed");
     const result=await dialog.showMessageBox(win,{type:"question",title:"Allow model access?",message:`Allow ${label(review.artifact.name)} to use ${label(review.model.model)}?`,
-      detail:`Exact configured resource: ${label(review.model.resource)} (${label(review.model.protocol)}). This session may send its conversation to that model. No filesystem, network, shell or additional provider grants are included.`,buttons:["Cancel","Allow for this session"],defaultId:0,cancelId:0,noLink:true});
+      detail:`Exact configured resource: ${label(review.model.resource)} (${label(review.model.protocol)})\nEndpoint: ${review.model.endpoint}\nThis session may send its conversation to that model. No filesystem, network, shell or additional provider grants are included.`,buttons:["Cancel","Allow for this session"],defaultId:0,cancelId:0,noLink:true});
     if(active!==bound||!live(bound.owner))throw deny("Owner changed during model approval");
     if(result.response!==1)await call(bound,"windows.session.cancel",{token:review.token});
     return result.response===1;

@@ -390,7 +390,7 @@ trust and cannot be included in a public release.
 A scoped session review binds one owner-generation, single-use token to
 its exact Harness receipt, optional existing Actor and exact configured
 model snapshot (including private configuration digest without exposing
-credentials). Main confirms the model label/resource/protocol; the native
+credentials). Main confirms the model label/resource/protocol and exact non-secret endpoint; the native
 owner revalidates the snapshot before granting `complete`. A changed or
 cancelled review cannot admit a session. Raw caller-supplied grants and
 unreviewed creation are denied. On owner loss, the generation cancellation
@@ -407,3 +407,16 @@ No recursive deletion or unrecognized file removal is allowed. Forced
 termination/power loss may leave a private stage directory; crash-time
 cleanup and profile garbage collection are not yet guaranteed. These
 stages never contain model credentials.
+
+Main permits no new owner generation while the previous one is closing.
+Native teardown allows 8 seconds for scheduler join and 8 seconds for
+tracked Actor exit; the relay waits up to 20 seconds and Main 25 seconds.
+An unconfirmed exit requires a Desktop restart, not a silent retry.
+Per-artifact disable also cancels before waiting on a claim barrier so a
+lease already in preparation is tracked and reconciled before clean stop.
+
+The installed product-shape CI compiles the ordinary scoped owner and
+Desktop product build with an exact temporary publisher pin, no runtime
+fixture feature, and checks the fixture command is rejected. It uses
+only an ephemeral disposable-runner certificate and local controlled
+provider, never upload/release assets, commercial trust or live API.

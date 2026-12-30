@@ -1,4 +1,4 @@
-name: Windows installed LPAC fixture (never publish)
+name: Windows installed scoped product shape (disposable trust, never publish)
 
 on:
   push:
@@ -28,7 +28,8 @@ jobs:
       QA_ARCH: ${{ matrix.arch }}
       QA_TRIPLE: ${{ matrix.triple }}
       DUYA_BUILD_SOURCE_COMMIT: ${{ github.sha }}
-      DUYA_BUILD_INSTALLED_LPAC_FIXTURE: '1'
+      DUYA_BUILD_WINDOWS_SCOPED_OWNER: '1'
+      DUYA_TEST_PRODUCT_SHAPE: '1'
       ELECTRON_BUILDER_7Z_FILTER: BCJ
     defaults:
       run:
@@ -49,7 +50,25 @@ jobs:
         with:
           workspaces: kernel -> target
           key: installed-lpac-${{ matrix.triple }}
-      - name: Build native diagnostic only, exact commit and architecture
+      - name: Create disposable publisher before compiling exact product pin
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Not a disposable runner' }
+          $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal=[Security.Principal.WindowsPrincipal]::new($identity)
+          if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected elevated disposable runner' }
+          if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Duya-Scoped-Kernel')) { throw 'Refuse existing product state' }
+          $cert=New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=DUYA Disposable Product Shape $env:GITHUB_RUN_ID" -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -KeyExportPolicy NonExportable
+          "DUYA_FIXTURE_CERT_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+          $pin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
+          "DUYA_WINDOWS_PUBLISHER_SHA256=$pin" >> $env:GITHUB_ENV
+          "DUYA_TEST_OWNER_SIGNED_PIN=$pin" >> $env:GITHUB_ENV
+          $cer=Join-Path $env:RUNNER_TEMP 'duya-product-shape-fixture.cer'
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          foreach($store in @('Root','TrustedPublisher')) {
+            certutil.exe -f -addstore $store $cer
+            if ($LASTEXITCODE -ne 0) { throw 'fixture trust setup failed' }
+          }
+      - name: Build native product shape without any fixture feature, exact commit and architecture
         run: |
           if ($env:GITHUB_SHA -ne (git rev-parse HEAD)) { throw 'checkout mismatch' }
           if (git status --porcelain=v1) { throw 'dirty fixture checkout' }
@@ -57,8 +76,13 @@ jobs:
           "DUYA_CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> $env:GITHUB_ENV
           node -e 'if(process.platform!=="win32"||process.arch!==process.env.QA_ARCH)process.exit(1)'
           if ($LASTEXITCODE -ne 0) { throw 'Node architecture mismatch' }
-          cargo build --manifest-path kernel/Cargo.toml --locked --release --target $env:QA_TRIPLE -p kerneld --features windows-runtime-fixture --bin duya-kerneld -p kernel-local-ipc --bin duya-model-provider-bridge
-          if ($LASTEXITCODE -ne 0) { throw 'native fixture build failed' }
+          cargo build --manifest-path kernel/Cargo.toml --locked --release --target $env:QA_TRIPLE -p kerneld --bin duya-kerneld -p kernel-local-ipc --bin duya-model-provider-bridge
+          if ($LASTEXITCODE -ne 0) { throw 'native product-shape build failed' }
+          $fixtureState=Join-Path $env:RUNNER_TEMP 'must-not-create-fixture-state'
+          $native="kernel/target/$env:QA_TRIPLE/release/duya-kerneld.exe"
+          $rejected=Start-Process -FilePath $native -ArgumentList @('windows-scoped-owner-fixture','--data-dir',('"'+$fixtureState+'"')) -PassThru
+          if (!$rejected.WaitForExit(10000)) { $rejected.Kill($true); throw 'fixture command did not reject promptly' }
+          if ($rejected.ExitCode -eq 0 -or (Test-Path -LiteralPath $fixtureState)) { throw 'fixture command unexpectedly admitted by product build' }
       - name: Build Electron and independent fixture bundle
         run: |
           npm ci --ignore-scripts
@@ -67,11 +91,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Electron install failed' }
           npm run -w @duya/desktop build
           if ($LASTEXITCODE -ne 0) { throw 'Electron build failed' }
-          $bundle = Join-Path $env:RUNNER_TEMP 'approved-installed-lpac.mjs'
-          npx --no-install esbuild sdk/typescript/packages/harness-sdk/test/owned-stdio-fixture.mjs --bundle --platform=node --target=node22 --format=esm "--outfile=$bundle"
-          if ($LASTEXITCODE -ne 0) { throw 'approved independent fixture bundle failed' }
-          "DUYA_TEST_OWNER_LPAC_BUNDLE=$bundle" >> $env:GITHUB_ENV
-          "DUYA_TEST_OWNER_LPAC_DIGEST=$((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_ENV
           # Independent consumer receives candidate SDK and protocol tarballs,
           # not worktree imports or internal Duya source files.
           $consumer=Join-Path $env:LOCALAPPDATA ("duya-sdk-consumer-"+[Guid]::NewGuid())
@@ -122,31 +141,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'stage Desktop daemon failed' }
           node apps/desktop/scripts/windows-provider-runtime.mjs stage apps/desktop $nativeDir $env:QA_ARCH
           if ($LASTEXITCODE -ne 0) { throw 'stage Desktop runtime failed' }
-          $cert=$null
-          try {
-            $cert=New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=DUYA Disposable Installed Fixture $env:GITHUB_RUN_ID" -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -KeyExportPolicy NonExportable
-            $cer=Join-Path $env:RUNNER_TEMP 'duya-installed-fixture.cer'
-            Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-            foreach($store in @('Root','TrustedPublisher')) {
-              certutil.exe -f -addstore $store $cer
-              if ($LASTEXITCODE -ne 0) { throw 'fixture trust setup failed' }
-            }
-            $manifest=Join-Path $PWD 'apps/desktop/dist-electron/bin/provider-runtime.json'
-            $catalog=Join-Path $PWD 'apps/desktop/dist-electron/bin/provider-runtime.cat'
-            New-FileCatalog -Path $manifest -CatalogFilePath $catalog -CatalogVersion 2.0 | Out-Null
-            $signed=Set-AuthenticodeSignature -FilePath $catalog -Certificate $cert -HashAlgorithm SHA256
-            if ($signed.Status -ne 'Valid') { throw "fixture signing failed: $($signed.Status)" }
-            $env:DUYA_TEST_OWNER_SIGNED_PIN=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
-            npm run -w @duya/desktop package:built -- --win nsis "--$env:QA_ARCH" --publish never
-            if ($LASTEXITCODE -ne 0) { throw 'fixture packaging failed' }
-            $version=(Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
-            $installer="apps/desktop/release/DUYA.Setup.$version.$env:QA_ARCH.exe"
-            & apps/desktop/scripts/check-windows-nsis.ps1 -Installer $installer -Architecture $env:QA_ARCH -PackagingOnly -RequireOwnerPreflight -InstalledScopedFixture
-            if ($LASTEXITCODE -ne 0) { throw 'installed fixture failed' }
-            'PASS: disposable fixture-signed installed scoped workbench and independent SDK artifact; not a commercial signature, not a release.' >> $env:GITHUB_STEP_SUMMARY
-          } finally {
-            if ($cert) {
-              foreach($store in @('TrustedPublisher','Root')) { certutil.exe -f -delstore $store $cert.Thumbprint }
-              Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue
-            }
+          $cert=Get-Item -LiteralPath "Cert:\CurrentUser\My\$env:DUYA_FIXTURE_CERT_THUMBPRINT"
+          $pin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
+          if ($pin -ne $env:DUYA_WINDOWS_PUBLISHER_SHA256) { throw 'compile-time publisher and signing certificate differ' }
+          $manifest=Join-Path $PWD 'apps/desktop/dist-electron/bin/provider-runtime.json'
+          $catalog=Join-Path $PWD 'apps/desktop/dist-electron/bin/provider-runtime.cat'
+          New-FileCatalog -Path $manifest -CatalogFilePath $catalog -CatalogVersion 2.0 | Out-Null
+          $signed=Set-AuthenticodeSignature -FilePath $catalog -Certificate $cert -HashAlgorithm SHA256
+          if ($signed.Status -ne 'Valid') { throw "fixture signing failed: $($signed.Status)" }
+          npm run -w @duya/desktop package:built -- --win nsis "--$env:QA_ARCH" --publish never
+          if ($LASTEXITCODE -ne 0) { throw 'fixture packaging failed' }
+          $version=(Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+          $installer="apps/desktop/release/DUYA.Setup.$version.$env:QA_ARCH.exe"
+          & apps/desktop/scripts/check-windows-nsis.ps1 -Installer $installer -Architecture $env:QA_ARCH -PackagingOnly -RequireOwnerPreflight -InstalledScopedFixture
+          if ($LASTEXITCODE -ne 0) { throw 'installed fixture failed' }
+          'PASS: normal scoped product entrypoint and independent SDK consumer under disposable publisher trust; not official trust, not a release.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Remove only disposable publisher trust
+        if: always()
+        run: |
+          if ($env:DUYA_FIXTURE_CERT_THUMBPRINT) {
+            foreach($store in @('TrustedPublisher','Root')) { certutil.exe -f -delstore $store $env:DUYA_FIXTURE_CERT_THUMBPRINT }
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$env:DUYA_FIXTURE_CERT_THUMBPRINT" -Force -ErrorAction SilentlyContinue
           }

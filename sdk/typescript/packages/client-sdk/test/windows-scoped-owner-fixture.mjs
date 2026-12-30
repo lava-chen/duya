@@ -104,7 +104,7 @@ try{
   const modelTarget={id:m.id,integrity:m.integrity,model_resource:"/models/default",actor_id:null};
   await assert.rejects(client.call("windows.session.review",{...modelTarget,model_resource:"/models/*"}),denied);
   const mreview=await client.call("windows.session.review",modelTarget);
-  assert.deepEqual(mreview.model,{resource:"/models/default",model:"fixture-model-before",protocol:"openai"});
+  assert.deepEqual(mreview.model,{resource:"/models/default",model:"fixture-model-before",protocol:"openai",endpoint:"http://127.0.0.1:9/v1"});
   const cfg=join(state,"models.json"),original=await readFile(cfg);const changed=JSON.parse(original);
   changed.profiles[0].upstreamModel="fixture-model-after";await writeFile(cfg,JSON.stringify(changed));
   await assert.rejects(client.call("windows.session.create",{token:mreview.token,request_id:randomUUID()}),denied);

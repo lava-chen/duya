@@ -162,7 +162,7 @@ impl ScopedOwner{
         let approved=self.load_approval(&request.id,&request.integrity)?;
         let (model,digest)=if let Some(resource)=request.model_resource.as_deref(){
             let (snapshot,digest)=self.exact_model_snapshot(approved.preview(),resource)?;
-            (Some(serde_json::json!({"resource":snapshot.resource(),"model":snapshot.model_name(),"protocol":snapshot.protocol_name()})),Some(digest))
+            (Some(serde_json::json!({"resource":snapshot.resource(),"model":snapshot.model_name(),"protocol":snapshot.protocol_name(),"endpoint":snapshot.endpoint()})),Some(digest))
         }else{(None,None)};
         let token=ulid::Ulid::new().to_string();
         *self.pending_session.lock().map_err(|_|fail("Windows session review state poisoned"))?=Some(PendingSession{token:token.clone(),target:request,model_digest:digest});
@@ -266,7 +266,7 @@ impl WindowsScopedOwnerControl for ScopedOwner{
                     let lease=self.lease.borrow().map_err(|_|fail("Windows state lease unavailable"))?;
                     let store=WindowsHarnessStore::open(&lease).map_err(|_|fail("Windows Harness store unavailable"))?;
                     if !store.list().map_err(|_|fail("Windows Harness store requires repair"))?.iter().any(|entry|entry.preview.id==p.id){return Err(fail("unknown Windows Harness receipt"));}
-                    let actors=self.host.revoke_windows_scoped_harness(&p.id);
+                    let actors=self.host.revoke_windows_scoped_harness(&p.id).await;
                     store.disable(&p.id).map_err(|_|fail("Windows Harness generation revoked; durable disable receipt failed"))?;
                     if !self.host.await_windows_scoped_exit(&actors,Duration::from_secs(8)).await{return Err(fail("Windows Harness disabled; process exit not confirmed"));}
                     Ok(serde_json::json!({"disabled":true,"processes_stopped":true}))

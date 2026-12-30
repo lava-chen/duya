@@ -10,13 +10,13 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {connectOwnedStdioPreflight} from '../index.mjs';
 assert.equal(process.platform,'win32');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
 const exe=join(process.env.DUYA_TEST_SIGNED_PROVIDER_PACKAGE,'resources','bin','duya-kerneld.exe');
-for(const phase of ['prepare','claim','before_resume']){
+for(const phase of ['prepare','claim','before_resume','disable_claim']){
  const root=await mkdtemp(join(process.env.LOCALAPPDATA,'duya-owner-loss-'));
  const state=join(root,'state'),source=join(root,'artifact'),marker=join(root,'phase');
  let child,client;
  async function open(pause){
   const env={...process.env,DUYA_TEST_OWNER_SIGNED_PIN:process.env.DUYA_TEST_PUBLISHER_PIN};
-  if(pause){env.DUYA_TEST_SCOPED_PAUSE_PHASE=phase;env.DUYA_TEST_SCOPED_PAUSE_MARKER=marker;}
+  if(pause){env.DUYA_TEST_SCOPED_PAUSE_PHASE=phase==='disable_claim'?'claim':phase;env.DUYA_TEST_SCOPED_PAUSE_MARKER=marker;}
   child=spawn(exe,['windows-scoped-owner-fixture','--data-dir',state],{env,stdio:['pipe','pipe','pipe'],windowsHide:true});
   child.stderr.on('data',chunk=>process.stderr.write(String(chunk).slice(0,4000)));
   client=await connectOwnedStdioPreflight(child);
@@ -42,13 +42,21 @@ for(const phase of ['prepare','claim','before_resume']){
    actor=(await pending).actor_id;
    await client.call('channels.send',{actor_id:actor,priority:'normal',idempotency_key:'no-replay',payload:{question:'must not run'}});
   }
-  await waitMarker();await close(phase==='prepare');await open(false);
+  await waitMarker();
+  if(phase==='disable_claim'){
+   const disabled=await client.call('windows.harness.disable',{id:approval.id});
+   assert.deepEqual(disabled,{disabled:true,processes_stopped:true});
+   assert.equal((await client.call('actors.get',{actor_id:actor})).actor.latest_cp_seq,0);
+   await assert.rejects(client.call('windows.session.review',{id:approval.id,integrity:approval.integrity,model_resource:null,actor_id:null}));
+  }
+  await close(phase==='prepare');await open(false);
   const actors=(await client.call('actors.list',{})).actors;
   if(phase==='prepare')assert.equal(actors.length,0);
   else{
    assert.equal(actors.length,1);assert.equal(actors[0].actor_id,actor);assert.equal(actors[0].latest_cp_seq,0);
    await delay(1000);assert.equal((await client.call('actors.get',{actor_id:actor})).actor.latest_cp_seq,0);
   }
-  await close();console.log('PASS owner-loss boundary:',phase,'no admitted late checkpoint or automatic replay');
+  if(phase==='disable_claim')assert.equal((await client.call('windows.harness.list',{})).harnesses[0].enabled,false);
+  await close();console.log('PASS owner-loss/disable boundary:',phase,'no admitted late checkpoint or automatic replay');
  }finally{client?.close();if(child?.exitCode===null)child.kill();await rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:100});}
 }
