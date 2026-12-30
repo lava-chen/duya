@@ -420,3 +420,17 @@ Desktop product build with an exact temporary publisher pin, no runtime
 fixture feature, and checks the fixture command is rejected. It uses
 only an ephemeral disposable-runner certificate and local controlled
 provider, never upload/release assets, commercial trust or live API.
+
+An abrupt Main exit is fenced independently of stdio: the scoped native
+relay retains the actual OS creator process handle and compares creation
+time before arming a wait. PID reuse cannot retarget the retained handle.
+A lost creator terminates only that relay; the native daemon watches its
+retained relay handle and revokes the exact owner generation. This is
+a lifecycle check, not authentication. The Windows SDK sources are
+[PROCESSENTRY32W](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32w)
+and [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes).
+Installed tests distinguish whole-app-tree force-close/reopen and Main-only
+native owner loss. The latter may leave Chromium helper processes unrelated
+to native ownership; only exact captured helper identities are cleaned up
+by the disposable test after native processes independently exit. It does
+not claim arbitrary Main-only GUI crash/relaunch recovery.

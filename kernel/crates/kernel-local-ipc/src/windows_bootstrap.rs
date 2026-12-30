@@ -15,13 +15,14 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 use windows_sys::Win32::{
-    Foundation::{DuplicateHandle, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{DuplicateHandle, FILETIME, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
     Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType, SYNCHRONIZE},
     System::{
         Console::{GetStdHandle, STD_INPUT_HANDLE},
+        Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
         Threading::{
-            GetCurrentProcess, GetProcessId, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+            GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, TerminateProcess, WaitForSingleObject,
         },
     },
 };
@@ -30,6 +31,64 @@ use crate::windows::{bind_current_logon, verify_connected_client};
 
 const MAGIC: &[u8; 8] = b"DUYABR01";
 const BOOTSTRAP_LENGTH: usize = 32;
+
+/// Lifecycle fence for the scoped native owner relay's actual OS creator.
+/// The anonymous stdin pipe alone is insufficient if an abruptly killed
+/// Electron Main leaves another Chromium process holding a duplicate.
+/// This is NOT an authorization claim: installed publisher, exact private
+/// bridge, per-session approval and Actor gates are checked independently.
+/// No caller-controlled PID or process termination request is accepted.
+pub fn exit_with_immediate_parent() -> io::Result<()> {
+    let parent = immediate_parent_handle()?;
+    std::thread::Builder::new().name("duya-owner-parent-lifetime".into()).spawn(move || {
+        // A non-inheritable, retained process handle cannot be changed by
+        // PID reuse after acquisition. Unlike tokio's blocking stdin task,
+        // this watchdog is not tied to any inherited pipe being closed.
+        let _=unsafe { WaitForSingleObject(parent.as_raw_handle(), u32::MAX) };
+        // The owner is gone (or the wait failed). Exiting the relay closes
+        // all OS handles; the real native child retains a duplicate handle
+        // to THIS relay and independently revokes its whole generation.
+        // No clean RPC receipt is claimed on this abrupt path.
+        // Terminate only this relay, not its creator or any PID from the
+        // snapshot. Avoid runtime/CRT shutdown waiting on a stuck pipe.
+        unsafe{TerminateProcess(GetCurrentProcess(),125);}
+        std::process::abort();
+    })?;
+    Ok(())
+}
+
+fn creation_ticks(handle:windows_sys::Win32::Foundation::HANDLE)->io::Result<u64>{
+    let mut created:FILETIME=unsafe{std::mem::zeroed()};
+    let mut exited:FILETIME=unsafe{std::mem::zeroed()};
+    let mut kernel:FILETIME=unsafe{std::mem::zeroed()};
+    let mut user:FILETIME=unsafe{std::mem::zeroed()};
+    if unsafe{GetProcessTimes(handle,&mut created,&mut exited,&mut kernel,&mut user)}==0{return Err(io::Error::last_os_error());}
+    Ok(((created.dwHighDateTime as u64)<<32)|created.dwLowDateTime as u64)
+}
+fn immediate_parent_handle()->io::Result<OwnedHandle>{
+    let pid=unsafe{GetCurrentProcessId()};
+    let snapshot=unsafe{CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0)};
+    if snapshot==INVALID_HANDLE_VALUE||snapshot.is_null(){return Err(io::Error::last_os_error());}
+    let snapshot=unsafe{OwnedHandle::from_raw_handle(snapshot)};
+    let mut entry:PROCESSENTRY32W=unsafe{std::mem::zeroed()};
+    entry.dwSize=std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok=unsafe{Process32FirstW(snapshot.as_raw_handle(),&mut entry)};
+    let mut found=None;
+    while ok!=0 {
+        if entry.th32ProcessID==pid{found=Some(entry.th32ParentProcessID);break;}
+        ok=unsafe{Process32NextW(snapshot.as_raw_handle(),&mut entry)};
+    }
+    let parent_pid=found.filter(|p|*p!=0&&*p!=pid).ok_or_else(||io::Error::other("actual scoped owner creator unavailable"))?;
+    let raw=unsafe{OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,0,parent_pid)};
+    if raw.is_null(){return Err(io::Error::last_os_error());}
+    let parent=unsafe{OwnedHandle::from_raw_handle(raw)};
+    if unsafe{GetProcessId(parent.as_raw_handle())}!=parent_pid||creation_ticks(parent.as_raw_handle())? >= creation_ticks(unsafe{GetCurrentProcess()})?||
+        unsafe{WaitForSingleObject(parent.as_raw_handle(),0)}!=WAIT_TIMEOUT{
+        return Err(io::Error::other("actual scoped owner creator exited or PID was reused"));
+    }
+    Ok(parent)
+}
+
 
 /// Owns both the only eligible bridge process and its fresh endpoint suffix.
 /// Trusted host code must select the bridge binary and arguments; this method

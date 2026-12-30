@@ -6,6 +6,8 @@ import {mkdtemp,rm,lstat} from "node:fs/promises";
 import path from "node:path";
 import {createServer} from "node:http";
 import {once} from "node:events";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import {setTimeout as delay} from "node:timers/promises";
 import { _electron, expect } from "@playwright/test";
 import {finishReleaseSmoke} from "./release-smoke-teardown.mjs";
@@ -45,14 +47,54 @@ async function open(){
 async function close(){
   await finishReleaseSmoke({app,removeProfile:async()=>{},timeoutMs:28000});app=undefined;window=undefined;
 }
-async function crashElectron(){
-  // Force-kill only this isolated installed Electron instance; leave the
-  // native owner to observe actual inherited pipe EOF and release its job.
-  const process=app.process();assert.equal(process.exitCode,null);
-  const exited=once(process,"exit");assert.equal(process.kill("SIGKILL"),true);
+const runFile=promisify(execFile);
+async function processSnapshot(){
+  const script=`$ErrorActionPreference='Stop'; $rows=@(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;name=$_.Name;created=$(if($_.CreationDate){$_.CreationDate.ToUniversalTime().Ticks.ToString()}else{''})} }); ConvertTo-Json -InputObject $rows -Compress`;
+  const {stdout}=await runFile("pwsh",["-NoProfile","-NonInteractive","-Command",script],{timeout:10000,maxBuffer:4*1024*1024,windowsHide:true});
+  const records=JSON.parse(stdout);assert(Array.isArray(records));return records;
+}
+function exactTree(rows,pid){
+  const root=rows.find(row=>row.pid===pid&&/^\d+$/.test(row.created));assert(root,"captured exact fixture Main creation time");
+  const tree=new Map([[pid,root]]);let previous=0;
+  while(previous!==tree.size){previous=tree.size;for(const row of rows){const parent=tree.get(row.parent);if(parent&&/^\d+$/.test(row.created)&&BigInt(row.created)>=BigInt(parent.created)&&!tree.has(row.pid))tree.set(row.pid,row);}}
+  return [...tree.values()].filter(row=>row.pid!==pid);
+}
+async function exactAlive(captured){const now=await processSnapshot();return captured.filter(old=>now.some(row=>row.pid===old.pid&&row.created===old.created&&row.name===old.name));}
+async function waitExactGone(captured,limit=25000){
+  const deadline=Date.now()+limit;let alive=[];
+  do{alive=await exactAlive(captured);if(!alive.length)return [];await delay(300);}while(Date.now()<deadline);
+  return alive;
+}
+async function crashElectron(wholeTree){
+  // This disposable runner owns this exact installed Electron process and
+  // its captured descendants. Main-only loss tests native owner lifetime;
+  // real user force-close recovery separately kills the complete app tree.
+  const process=app.process();assert.equal(process.exitCode,null);assert.ok(Number.isInteger(process.pid));
+  const captured=exactTree(await processSnapshot(),process.pid);
+  const native=captured.filter(row=>row.name.toLowerCase()!=="duya.exe");
+  assert(native.some(row=>row.name.toLowerCase()==="duya-kerneld.exe"),"fixture native owner not observed before crash");
+  const exited=once(process,"exit");
+  let taskkillError;
+  if(wholeTree){try{await runFile("taskkill.exe",["/PID",String(process.pid),"/T","/F"],{timeout:15000,windowsHide:true});}catch(error){taskkillError=error;}}
+  else assert.equal(process.kill("SIGKILL"),true);
   await Promise.race([exited,delay(10000).then(()=>{throw Error("fixture Electron did not exit");})]);
   app=undefined;window=undefined;
-  await delay(1500);
+  assert.deepEqual(await waitExactGone(native),[],"native owner/provider/actor descendants remained after actual Electron exit");
+  if(wholeTree){assert.deepEqual(await waitExactGone(captured),[],"whole app tree still active");if(taskkillError)console.log("taskkill returned an error but all exact captured processes exited:",taskkillError.code);console.log("PASS: exact isolated app process tree force-close");}
+  else{
+    // Chromium's orphan GPU/renderer helpers are not Duya native owners.
+    // Do not hide native leaks. Clean only exact captured Chromium helper
+    // identities in this disposable test, not arbitrary matching processes.
+    const leftovers=await exactAlive(captured);
+    for(const row of leftovers){
+      assert.equal(row.name.toLowerCase(),"duya.exe");
+      assert.match(row.created,/^\d+$/);
+      const script=`$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${row.pid}'; if($p -and $p.Name -ieq 'DUYA.exe' -and $p.CreationDate.ToUniversalTime().Ticks.ToString() -ceq '${row.created}') { Stop-Process -Id ${row.pid} -Force -ErrorAction Stop }`;
+      await runFile("pwsh",["-NoProfile","-NonInteractive","-Command",script],{timeout:10000,windowsHide:true});
+    }
+    assert.deepEqual(await waitExactGone(captured),[]);
+    console.log(`PASS: native owner descendants independently exited on Main-only loss; ${leftovers.length} captured Chromium helper(s) cleaned by disposable test, no Main-only GUI restart claim`);
+  }
 }
 async function setDialog(folder,response){
   // Simulate OS dialog user actions in the actual packaged Main. The UI
@@ -128,7 +170,7 @@ try{
   const echoCard=window.getByTestId("win-artifact-example.scoped-echo").locator("..");
   await echoCard.getByRole("button",{name:"Disable",exact:true}).click();
   await expect(window.getByTestId("win-artifact-example.scoped-echo")).toContainText("Disabled",{timeout:30000});
-  await crashElectron();await open();
+  await crashElectron(true);await open();
   // A killed owner may still be releasing its exclusive state handle; retry
   // only a bounded explicit refresh, never a second session or provider call.
   await expect.poll(async()=>{
@@ -141,6 +183,7 @@ try{
   await window.getByTestId("win-artifact-example.scoped-echo").click();
   await expect(window.getByTestId("win-create")).toBeDisabled();
   assert.equal(requests,1,"reopen may not replay completed model effects");
+  await crashElectron(false);
   console.log("PASS: actual installed scoped UI, native review cancel/approval, independent candidate SDK consumer, LPAC parked checkpoint/restart/resume, controlled direct model separate approval, disable, forced Electron exit and persisted history without replay.");
 }catch(error){failure=error;}
 try{await finishReleaseSmoke({app,removeProfile:()=>rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:100}),timeoutMs:28000});}

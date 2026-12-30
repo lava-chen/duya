@@ -39,6 +39,12 @@ pub async fn run_actor_fixture_parent(state: &Path) -> Result<(), Box<dyn std::e
     run_parent_with_child(state, "windows-owner-actor-fixture-child").await
 }
 pub(crate) async fn run_parent_with_child(state:&Path, child_command:&str) -> Result<(), Box<dyn std::error::Error>> {
+    if child_command.starts_with("windows-scoped-owner"){
+        // Acquire creator lifetime before any blocking stdin read or native
+        // child spawn. Chromium helper processes cannot keep this owner
+        // generation alive merely by retaining inherited pipes.
+        kernel_local_ipc::windows_bootstrap::exit_with_immediate_parent()?;
+    }
     let mut input = BufReader::new(tokio::io::stdin());
     let call = read_call(&mut input).await?.ok_or_else(|| {
         io::Error::new(
