@@ -1,6 +1,6 @@
 # Launch trusted fixture host without any console; the sandboxed child
 # continues using the original CreateProcess flags and exact three pipe list.
-param([ValidateSet("Ordinary","RegistryRead")][string]$Mode="RegistryRead")
+param([ValidateSet("Ordinary","RegistryRead")][string]$Mode="RegistryRead",[switch]$PrivateConsole)
 $ErrorActionPreference="Stop"
 $start=[Diagnostics.ProcessStartInfo]::new()
 $start.FileName=(Get-Process -Id $PID).Path
@@ -8,7 +8,8 @@ $start.UseShellExecute=$false
 $start.CreateNoWindow=$true
 $start.RedirectStandardOutput=$true
 $start.RedirectStandardError=$true
-foreach($arg in @("-NoProfile","-NonInteractive","-File","$PSScriptRoot/check-appcontainer-boundary.ps1","-Mode",$Mode,"-RequireNoConsole")){$start.ArgumentList.Add($arg)}
+$parentMode=if($PrivateConsole){"-RequirePrivateConsole"}else{"-RequireNoConsole"}
+foreach($arg in @("-NoProfile","-NonInteractive","-File","$PSScriptRoot/check-appcontainer-boundary.ps1","-Mode",$Mode,$parentMode)){$start.ArgumentList.Add($arg)}
 $child=[Diagnostics.Process]::Start($start)
 try {
   $stdout=$child.StandardOutput.ReadToEndAsync()

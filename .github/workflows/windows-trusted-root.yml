@@ -52,6 +52,9 @@ jobs:
           }
       - name: Check real Windows state-root handles and adversarial fixtures
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::tests
+      - name: Check exact LPAC registryRead profile and immutable digest-verified stage
+        run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kernel-environment --lib trusted_config::windows::lpac::tests
+
       - name: Check instance lease exclusion and released lease
         run: cargo test --manifest-path kernel/Cargo.toml --locked --target "${{ matrix.triple }}" -p kerneld --bin duya-kerneld instance_lock
       - name: Verify private owner bounded multiplex and watch correlation

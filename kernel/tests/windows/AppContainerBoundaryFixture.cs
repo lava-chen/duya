@@ -58,6 +58,11 @@ public static class AppContainerBoundaryFixture {
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode)] static extern int RegDeleteTreeW(IntPtr parent,string path);
     [DllImport("advapi32.dll")] static extern int RegCloseKey(IntPtr key);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool FreeConsole();
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool AllocConsole();
+    [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+    [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("kernel32.dll",SetLastError=true)] static extern uint GetConsoleProcessList([Out] uint[] processes,uint count);
     [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
@@ -91,6 +96,19 @@ public static class AppContainerBoundaryFixture {
         // never the parent runner or a sandboxed/untrusted child.
         if(HasConsole())Check(FreeConsole(),"detach trusted diagnostic host console");
         if(HasConsole())throw new InvalidOperationException("trusted diagnostic host still has console");
+    }
+    public static bool HasPrivateHiddenConsole(){
+        uint[] ids=new uint[4];
+        uint count=GetConsoleProcessList(ids,(uint)ids.Length);
+        IntPtr window=GetConsoleWindow();
+        return count==1&&ids[0]==GetCurrentProcessId()&&(window==IntPtr.Zero||!IsWindowVisible(window));
+    }
+    public static void CreatePrivateTrustedBrokerConsole(){
+        DetachTrustedFixtureConsole();
+        Check(AllocConsole(),"allocate only the disposable trusted broker console");
+        IntPtr window=GetConsoleWindow();
+        if(window!=IntPtr.Zero)ShowWindow(window,0);
+        if(!HasPrivateHiddenConsole())throw new InvalidOperationException("broker did not acquire a private hidden console");
     }
     static readonly IntPtr CurrentUser=new IntPtr(unchecked((int)0x80000001));
     static void CheckFixtureKey(string path){

@@ -19,6 +19,7 @@ tokio-util.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+sha2.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

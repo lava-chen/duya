@@ -1,4 +1,4 @@
-param([ValidateSet("Ordinary","LpacDiagnosis","RegistryRead")][string]$Mode="LpacDiagnosis",[switch]$RequireNoConsole)
+param([ValidateSet("Ordinary","LpacDiagnosis","RegistryRead")][string]$Mode="LpacDiagnosis",[switch]$RequireNoConsole,[switch]$RequirePrivateConsole)
 $ErrorActionPreference = 'Stop'
 Add-Type -Path "$PSScriptRoot/AppContainerBoundaryFixture.cs"
 $root = Join-Path $env:LOCALAPPDATA ("duya-boundary-test-"+[guid]::NewGuid().ToString('N'))
@@ -101,9 +101,15 @@ exit /b %errorlevel%
 
   # Compile and establish positive controls while console-hosted; the
   # native launch phase alone proves a truly detached trusted parent.
+  if($RequireNoConsole -and $RequirePrivateConsole){throw "incompatible host diagnostics"}
   if($RequireNoConsole){[AppContainerBoundaryFixture]::DetachTrustedFixtureConsole()}
+  if($RequirePrivateConsole){[AppContainerBoundaryFixture]::CreatePrivateTrustedBrokerConsole()}
   Write-Output "Trusted fixture launcher has console: $([AppContainerBoundaryFixture]::HasConsole())"
   if($RequireNoConsole -and [AppContainerBoundaryFixture]::HasConsole()){throw "trusted GUI-parent simulation unexpectedly has a console"}
+  if($RequirePrivateConsole){
+    if(![AppContainerBoundaryFixture]::HasPrivateHiddenConsole()){throw "trusted broker console not private and hidden"}
+    Write-Output "Trusted private hidden broker console verified"
+  }
   $matrix = @{}
   $consoleModes = if($Mode -eq "LpacDiagnosis") { @(0,0x08000000) } else { @(0) }
   $containerModes = if($Mode -eq "Ordinary") { @($false) } elseif($Mode -eq "RegistryRead") { @($true) } else { @($false,$true) }
@@ -114,6 +120,7 @@ exit /b %errorlevel%
         $key = "lpac=$lpac console=0x$($console.ToString('x')) variant=$variant"
         try {
           if($RequireNoConsole -and [AppContainerBoundaryFixture]::HasConsole()){throw "trusted GUI-parent simulation acquired a console"}
+          if($RequirePrivateConsole -and ![AppContainerBoundaryFixture]::HasPrivateHiddenConsole()){throw "broker console no longer private and hidden"}
           $exit = [AppContainerBoundaryFixture]::Run($sid,$image,$probe,$secret,$aap,$port,$stage,$lpac,$variant,[uint32]$console,$registryCapability,$registryKey)
           $matrix[$key] = $exit
           Write-Output "$key exit=$exit (0x$($exit.ToString('x8')))"
@@ -159,6 +166,7 @@ exit /b %errorlevel%
 } finally {
   Remove-Item Env:DUYA_SANDBOX_PARENT_SENTINEL -ErrorAction SilentlyContinue
   if($listener){$listener.Stop()}
+  if($RequirePrivateConsole){[AppContainerBoundaryFixture]::DetachTrustedFixtureConsole()}
   if($created){[AppContainerBoundaryFixture]::RemoveProfile($profile)}
   if($registryCreated){[AppContainerBoundaryFixture]::RemovePrivateRegistryFixture($registryKey)}
   if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}

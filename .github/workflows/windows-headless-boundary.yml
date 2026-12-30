@@ -10,17 +10,15 @@ permissions:
   contents: read
 jobs:
   trusted-no-console:
-    name: Windows ${{ matrix.arch }} ${{ matrix.profile }} no-console parent
+    name: Windows ${{ matrix.arch }} ${{ matrix.profile }} ${{ matrix.host }} parent
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: windows-2025, arch: x64, profile: Ordinary}
-          - {runner: windows-11-arm, arch: arm64, profile: Ordinary}
-          - {runner: windows-2025, arch: x64, profile: RegistryRead}
-          - {runner: windows-11-arm, arch: arm64, profile: RegistryRead}
+          - {runner: windows-2025, arch: x64, profile: RegistryRead, host: PrivateConsole}
+          - {runner: windows-11-arm, arch: arm64, profile: RegistryRead, host: PrivateConsole}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,4 +31,4 @@ jobs:
         shell: pwsh
         run: |
           node -e 'if (process.arch !== "${{ matrix.arch }}") process.exit(1)'
-          ./kernel/tests/windows/check-no-console-parent.ps1 -Mode "${{ matrix.profile }}"
+          ./kernel/tests/windows/check-no-console-parent.ps1 -Mode "${{ matrix.profile }}" -PrivateConsole

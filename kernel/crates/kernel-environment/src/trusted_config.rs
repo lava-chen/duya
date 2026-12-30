@@ -7,6 +7,8 @@ use std::{fs::File, io, path::Path};
 mod windows;
 #[cfg(windows)]
 pub use windows::{WindowsInstallFile, WindowsInstallRoot, WindowsStateLease, WindowsStateRoot};
+#[cfg(windows)]
+pub use windows::lpac::WindowsLpacStage;
 
 /// Open an ordinary configuration file that only the host principal (and
 /// its OS administrators) can modify. The caller must supply a trusted parent

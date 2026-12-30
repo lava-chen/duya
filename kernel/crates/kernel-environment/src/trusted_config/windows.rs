@@ -1,3 +1,5 @@
+pub mod lpac;
+
 use std::{
     ffi::c_void,
     fs::{File, OpenOptions},
