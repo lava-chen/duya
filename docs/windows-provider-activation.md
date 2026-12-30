@@ -32,3 +32,16 @@ unauthorized and wrong-process rejection, bounded streaming and revocation,
 and daemon/worker kill/restart without replay. No product startup is enabled by
 the package self-test. No package receipt should be interpreted as release
 approval.
+
+
+## Native Windows NSIS packaging
+
+The build-only Windows Desktop packaging candidate workflow explicitly sets
+`ELECTRON_BUILDER_7Z_FILTER=BCJ` while building NSIS using electron-builder
+26.15.x. Its default ARM64 filter can be unsupported by the installer-time
+7z decoder, silently omitting executable files despite an exit code of zero
+([upstream issue 9983](https://github.com/electron-userland/electron-builder/issues/9983)).
+Use the same environment setting for manual Windows NSIS candidates. Do not
+consider the build successful without verifying the installed binaries and
+payload against the staged receipt on the matching native architecture.
+The packaging-only test is not a product startup or release gate.

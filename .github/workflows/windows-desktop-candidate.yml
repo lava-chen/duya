@@ -65,6 +65,11 @@ jobs:
           npm run -w @duya/desktop build
           node apps/desktop/scripts/check-shell.mjs
       - name: Stage pinned Windows payload and build NSIS installer
+        env:
+          # electron-builder 26.15.x selects ARM64's branch filter which
+          # the bundled Nsis7z cannot decode; installer can silently omit PEs.
+          # https://github.com/electron-userland/electron-builder/issues/9983
+          ELECTRON_BUILDER_7Z_FILTER: BCJ
         run: |
           set -euo pipefail
           native_dir="$RUNNER_TEMP/duya-native-$QA_ARCH"
