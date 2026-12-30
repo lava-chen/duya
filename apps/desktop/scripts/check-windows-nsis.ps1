@@ -43,7 +43,28 @@ try {
   Invoke-OwnedInstaller -Path $installerPath -Arguments "/S /D=$install"
   $exe = Join-Path $install 'DUYA.exe'
   $resources = Join-Path $install 'resources'
+  # Some installer launchers hand off to another process. Require the exact
+  # isolated target and wait briefly rather than accepting an exit code alone.
+  $installDeadline = [DateTime]::UtcNow.AddSeconds(30)
+  while (-not (Test-Path -LiteralPath $exe -PathType Leaf) -and [DateTime]::UtcNow -lt $installDeadline) {
+    Start-Sleep -Milliseconds 250
+  }
   if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    Write-Host "Expected install target: $install"
+    Get-ChildItem -LiteralPath $root -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 50 FullName, Length | Format-Table -AutoSize
+    # Restrict diagnostics to the app's uninstall registration in the disposable VM.
+    foreach ($registryRoot in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+                                'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+                                'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+      Get-ItemProperty -Path "$registryRoot\*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -eq 'DUYA' } |
+        Select-Object DisplayName, InstallLocation, UninstallString | Format-List
+    }
+    $defaultInstall = Join-Path $env:LOCALAPPDATA 'Programs/DUYA'
+    if (Test-Path -LiteralPath $defaultInstall) {
+      Write-Host "Unexpected default install path exists: $defaultInstall"
+      Get-ChildItem -LiteralPath $defaultInstall -Depth 1 | Select-Object -First 20 FullName, Length | Format-Table -AutoSize
+    }
     throw 'NSIS did not install DUYA.exe into the isolated destination.'
   }
   & node (Join-Path $PSScriptRoot 'verify-packaged-parity.mjs') --platform win32 --arch $Architecture --resources $resources
