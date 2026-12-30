@@ -18,12 +18,19 @@ try {
     -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddDays(2)
   $certPath = Join-Path $fixture 'fixture.cer'
   Export-Certificate -Cert $trusted -FilePath $certPath | Out-Null
-  Write-Host 'Trusting only the first fixture certificate in the disposable runner user store'
-  # certutil's explicit addstore (no interactive dialog) is runner-only.
-  # It does not disable Windows signature, root, or revocation validation.
-  certutil.exe -user -f -addstore Root $certPath
+  Write-Host 'Trusting only the first fixture certificate in the disposable runner machine store'
+  # CurrentUser\Root triggers a Windows root-install confirmation dialog
+  # even for certutil -f. GitHub-hosted runners are disposable and elevated;
+  # use LocalMachine stores only there, not on a user computer. This does not
+  # disable Windows signature, root or revocation validation.
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Expected an elevated disposable GitHub runner'
+  }
+  certutil.exe -f -addstore Root $certPath
   if ($LASTEXITCODE -ne 0) { throw 'fixture root import failed' }
-  certutil.exe -user -f -addstore TrustedPublisher $certPath
+  certutil.exe -f -addstore TrustedPublisher $certPath
   if ($LASTEXITCODE -ne 0) { throw 'fixture publisher import failed' }
   $source = Join-Path $PWD "kernel/target/$TargetTriple/debug/duya-kerneld.exe"
   if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw 'missing exact native CI daemon fixture' }
@@ -69,9 +76,10 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "native publisher test failed: $LASTEXITCODE" }
 } finally {
   if ($trusted) {
-    foreach ($store in @('TrustedPublisher','Root','My')) {
-      Remove-Item -LiteralPath "Cert:\CurrentUser\$store\$($trusted.Thumbprint)" -Force -ErrorAction SilentlyContinue
+    foreach ($store in @('TrustedPublisher','Root')) {
+      certutil.exe -f -delstore $store $trusted.Thumbprint
     }
+    Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($trusted.Thumbprint)" -Force -ErrorAction SilentlyContinue
   }
   if ($untrusted) {
     Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($untrusted.Thumbprint)" -Force -ErrorAction SilentlyContinue
